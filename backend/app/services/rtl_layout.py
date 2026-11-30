@@ -154,6 +154,7 @@ class RTLLayoutEngine:
         stroke_width: int = 0,
         word_spacing: int = 0,
         line_spacing: int = 0,
+        box_padding_x: int = 0,
         box_padding_y: int = 0,
         max_line_width: int | None = None,
         reshaper: Optional[arabic_reshaper.ArabicReshaper] = None,
@@ -164,11 +165,13 @@ class RTLLayoutEngine:
         self.canvas_height = canvas_height
         self.stroke_width = stroke_width
         self.line_spacing = line_spacing
+        self.box_padding_x = box_padding_x
         self.box_padding_y = box_padding_y
         self.max_line_width = max_line_width or canvas_width
-        # Gap = natural space + user spacing + room for both neighbouring outlines.
+        # Gap = natural space + user spacing + room for highlight padding & neighbouring outlines
+        # so adjacent words do not collide with the active word highlight box.
         self.space_width = float(font.getlength(" "))
-        self.gap = max(0.0, self.space_width + word_spacing + stroke_width)
+        self.gap = max(0.0, self.space_width + word_spacing + stroke_width + max(0, box_padding_x))
         ref = font.getbbox(shape_word(_REFERENCE_GLYPHS, reshaper), anchor="ls")
         self.ref_top, self.ref_bottom = ref[1], ref[3]
         self._cache: Dict[str, _Measured] = {}

@@ -1,6 +1,6 @@
 """Font manager: auto-downloads preset Google Arabic fonts and manages custom uploads.
 
-All fonts are loaded with Pillow's BASIC layout engine. HormoziSub performs
+All fonts are loaded with Pillow's BASIC layout engine. MedSub Studio performs
 Arabic shaping (arabic_reshaper) and BiDi reordering (python-bidi) itself, so
 letting libraqm shape the text a second time would reverse/garble it.
 
@@ -45,7 +45,7 @@ from ..config import (
     PresetFont,
 )
 
-logger = logging.getLogger("hormozisub.fonts")
+logger = logging.getLogger("medsub.fonts")
 
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9_\-]+")
 
@@ -236,7 +236,16 @@ class FontManager:
         return choice in PRESET_FONTS
 
     def preset_path(self, key: str) -> Path:
-        return self.fonts_dir / f"{key}.ttf"
+        preset = PRESET_FONTS.get(key)
+        ext = preset.ext if preset else ".ttf"
+        candidate = self.fonts_dir / f"{key}{ext}"
+        if candidate.exists():
+            return candidate
+        for alt_ext in (".ttf", ".otf"):
+            alt = self.fonts_dir / f"{key}{alt_ext}"
+            if alt.exists():
+                return alt
+        return candidate
 
     def is_preset_available(self, key: str) -> bool:
         path = self.preset_path(key)
@@ -260,7 +269,7 @@ class FontManager:
         for url in preset.urls:
             try:
                 logger.info("Downloading font %s from %s", preset.key, url)
-                request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 HormoziSub/1.0"})
+                request = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 MedSub/1.0"})
                 with urllib.request.urlopen(request, timeout=FONT_DOWNLOAD_TIMEOUT_SECONDS) as response:
                     data = response.read()
                 ImageFont.truetype(io.BytesIO(data), size=24)  # validate

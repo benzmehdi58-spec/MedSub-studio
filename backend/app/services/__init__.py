@@ -1,4 +1,4 @@
-"""Core services for the HormoziSub rendering engine."""
+"""Core services for the MedSub Studio rendering engine."""
 
 from .font_manager import FontManager, FontNotFoundError, InvalidFontError
 from .frame_renderer import FrameRenderer

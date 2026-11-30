@@ -1,4 +1,4 @@
-"""Utility helpers for HormoziSub."""
+"""Utility helpers for MedSub Studio."""
 
 from .color_utils import (
     hex_to_bgr,

@@ -44,7 +44,7 @@ from ..config import (
 )
 from ..models import BrollClipInfo, EnrichedSubtitleCue
 
-logger = logging.getLogger("hormozisub.broll")
+logger = logging.getLogger("medsub.broll")
 
 UNSPLASH_SEARCH_URL = "https://api.unsplash.com/search/photos"
 OPENVERSE_IMAGES_URL = "https://api.openverse.org/v1/images/"

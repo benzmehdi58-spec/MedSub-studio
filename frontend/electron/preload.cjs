@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 
 contextBridge.exposeInMainWorld("electronAPI", {
   isElectron: true,
@@ -13,6 +13,15 @@ contextBridge.exposeInMainWorld("electronAPI", {
     ipcRenderer.invoke("dialog-save-project", defaultName),
   showOpenMediaDialog: () => ipcRenderer.invoke("dialog-open-media"),
   showOpenSrtDialog: () => ipcRenderer.invoke("dialog-open-srt"),
+  getPathForFile: (file) => {
+    try {
+      return webUtils && typeof webUtils.getPathForFile === "function"
+        ? webUtils.getPathForFile(file) || null
+        : null;
+    } catch {
+      return null;
+    }
+  },
 
   saveFile: (filePath, content) =>
     ipcRenderer.invoke("file-save", { filePath, content }),

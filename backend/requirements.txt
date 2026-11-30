@@ -16,4 +16,8 @@ pysrt>=1.1.2
 groq>=0.11.0
 google-genai>=1.0.0
 faster-whisper>=1.0.0
+# Ship exactly ONE onnxruntime package per platform:
+# Windows uses DirectML GPU acceleration + CPU fallback; Linux/macOS/Docker use standard onnxruntime (or onnxruntime-gpu on CUDA).
+onnxruntime-directml>=1.20,<2; sys_platform == "win32"
+onnxruntime>=1.20,<2; sys_platform != "win32"
 python-dotenv>=1.0.1

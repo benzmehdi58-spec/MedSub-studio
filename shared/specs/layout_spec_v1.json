@@ -1,0 +1,149 @@
+{
+  "spec_name": "NormalizedSequenceLayout",
+  "version": "1.0.0",
+  "rounding": {
+    "rule": "half_towards_plus_infinity",
+    "formula": "floor(x + 0.5)",
+    "note": "Matches JavaScript Math.round(x) and Python int(math.floor(x + 0.5)) for deterministic cross-runtime integer pixel parity (normalized -0 -> 0)."
+  },
+  "coordinate_system": {
+    "origin": [0, 0],
+    "origin_corner": "top_left",
+    "x_axis": "right_positive",
+    "y_axis": "down_positive",
+    "units": "sequence_pixels",
+    "canvas_bounds": {
+      "top_left": [0, 0],
+      "bottom_right": ["seqW", "seqH"]
+    }
+  },
+  "transform_origins": {
+    "background": {
+      "anchor": [0.5, 0.5],
+      "description": "Center of fitted/panned background element: cx = posX + fittedW / 2.0, cy = posY + fittedH / 2.0"
+    },
+    "graphic_and_overlay": {
+      "anchor": [0.5, 0.5],
+      "description": "Center of overlay/motion card element placed at ((xPercent / 100) * seqW, (yPercent / 100) * seqH)"
+    },
+    "speaker_foreground": {
+      "anchor": [0.5, 1.0],
+      "description": "Bottom-center anchor (w / 2.0, h) so talking-head subjects remain pinned to the bottom edge during scaling, aspect-ratio switches, and rotation."
+    }
+  },
+  "pipeline_order": [
+    "crop",
+    "fit_fill_custom_scale",
+    "pan_translation",
+    "anchor_specific_2d_rotation"
+  ],
+  "crop": {
+    "inputs": ["cropTop", "cropBottom", "cropLeft", "cropRight"],
+    "unit": "percentage_of_source_dimension",
+    "max_edge_percent": 49.0,
+    "formulas": {
+      "effSrcW": "srcW * (1 - (cropLeft + cropRight) / 100)",
+      "effSrcH": "srcH * (1 - (cropTop + cropBottom) / 100)",
+      "cropX": "round(srcW * cropLeft / 100)",
+      "cropY": "round(srcH * cropTop / 100)"
+    }
+  },
+  "background_fit_modes": {
+    "fit": {
+      "aliases": ["contain"],
+      "scale": "(srcAspect > seqAspect) ? (seqW / effSrcW) : (seqH / effSrcH)",
+      "fittedW": "round(effSrcW * scale)",
+      "fittedH": "round(effSrcH * scale)",
+      "posX": "round((seqW - fittedW) / 2)",
+      "posY": "round((seqH - fittedH) / 2)"
+    },
+    "fill": {
+      "aliases": ["cover"],
+      "scale": "(srcAspect > seqAspect) ? (seqH / effSrcH) : (seqW / effSrcW)",
+      "fittedW": "round(effSrcW * scale)",
+      "fittedH": "round(effSrcH * scale)",
+      "posX": "round((seqW - fittedW) / 2 + (panX / 100) * seqW)",
+      "posY": "round((seqH - fittedH) / 2 + (panY / 100) * seqH)"
+    },
+    "fit_blur": {
+      "main_layer": "fit",
+      "backdrop_layer": "fill",
+      "sigma": 22,
+      "description": "Main layer rendered via Fit (contain) over a duplicate background scaled via Fill (cover) with Gaussian blur (sigma = 22)."
+    },
+    "stretch": {
+      "scaleX": "seqW / effSrcW",
+      "scaleY": "seqH / effSrcH",
+      "fittedW": "seqW",
+      "fittedH": "seqH",
+      "posX": 0,
+      "posY": 0
+    },
+    "custom": {
+      "baseScale": "min(seqW / effSrcW, seqH / effSrcH)",
+      "fittedW": "round(effSrcW * baseScale * userScale)",
+      "fittedH": "round(effSrcH * baseScale * userScale)",
+      "posX": "round((seqW - fittedW) / 2 + (panX / 100) * seqW)",
+      "posY": "round((seqH - fittedH) / 2 + (panY / 100) * seqH)"
+    }
+  },
+  "rotation": {
+    "css_direction": "clockwise_positive",
+    "opencv_direction": "counter_clockwise_positive",
+    "css_angle_expr": "+rotationDeg",
+    "opencv_angle_expr": "-rotationDeg",
+    "point_transform_y_down": {
+      "rad": "rotationDeg * (PI / 180.0)",
+      "rotX": "cx + (x - cx) * cos(rad) - (y - cy) * sin(rad)",
+      "rotY": "cy + (x - cx) * sin(rad) + (y - cy) * cos(rad)"
+    },
+    "background_opencv_affine": {
+      "local_center": ["fittedW / 2.0", "fittedH / 2.0"],
+      "base_matrix": "cv2.getRotationMatrix2D((fittedW / 2.0, fittedH / 2.0), -rotationDeg, 1.0)",
+      "tx_adjust": "+posX",
+      "ty_adjust": "+posY"
+    }
+  },
+  "speaker_foreground": {
+    "anchor": [0.5, 1.0],
+    "base_fit": "contain",
+    "baseScale": "min(seqW / srcW, seqH / srcH)",
+    "baseW": "round(srcW * baseScale)",
+    "baseH": "round(srcH * baseScale)",
+    "pan_units": "percent_of_sequence_canvas",
+    "dx": "(panX / 100) * seqW",
+    "dy": "(panY / 100) * seqH",
+    "anchor_canvas_pos": ["seqW / 2.0 + dx", "seqH + dy"],
+    "css": "transform-origin: 50% 100%; position: absolute; bottom: 0; left: 50%; transform: translateX(-50%) translate3d(${dx}px, ${dy}px, 0) rotate(${rotationDeg}deg) scale(${fgScale});",
+    "opencv_affine": {
+      "local_anchor": ["baseW / 2.0", "baseH"],
+      "base_matrix": "cv2.getRotationMatrix2D((baseW / 2.0, baseH), -rotationDeg, fgScale)",
+      "tx_adjust": "+(seqW / 2.0 + dx - baseW / 2.0)",
+      "ty_adjust": "+(seqH + dy - baseH)",
+      "warp_border_mode": "BORDER_CONSTANT",
+      "warp_border_value_rgba": [0, 0, 0, 0]
+    },
+    "alpha_preservation": true
+  },
+  "overlay": {
+    "anchor": [0.5, 0.5],
+    "x_unit": "percent_of_seqW",
+    "y_unit": "percent_of_seqH",
+    "widthFactor": 0.22222,
+    "targetW": "round(seqW * 0.22222 * scale)",
+    "targetH": "round(targetW * (srcH / srcW))",
+    "centerX": "(xPercent / 100) * seqW",
+    "centerY": "(yPercent / 100) * seqH",
+    "posX": "round(centerX - targetW / 2.0)",
+    "posY": "round(centerY - targetH / 2.0)"
+  },
+  "subtitle": {
+    "horizontal_alignment": "center",
+    "centerX": "round(seqW / 2.0)",
+    "safe_margin_percent": 5.0,
+    "safe_margin_x_formula": "round(0.05 * seqW)",
+    "safe_margin_y_formula": "round(0.05 * seqH)",
+    "y_percent_clamped": "clamp(styleYPercent, 5.0, 95.0)",
+    "y_px_formula": "round((y_percent_clamped / 100) * seqH)"
+  }
+}

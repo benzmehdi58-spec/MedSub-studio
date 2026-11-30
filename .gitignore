@@ -1,31 +1,80 @@
+# ============================================================================
+# Environment & Secrets
+# ============================================================================
 .env
 *.env
 !.env.example
+
+# ============================================================================
+# Python / Backend Virtual Environments & Caches
+# ============================================================================
 .venv/
 venv/
 __pycache__/
-*.pyc
-node_modules/
-*.log
-.DS_Store
-uploads/
-outputs/
-temp/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.coverage
+htmlcov/
 
+# ============================================================================
+# Node / Frontend / Electron / Playwright
+# ============================================================================
+node_modules/
+frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
+playwright/.cache/
+
+# ============================================================================
+# Build & Packaging Artifacts (PyInstaller / Electron Builder)
+# ============================================================================
 /dist/
 /build/
 /release/
-backend/storage/
 *.exe
-*.mp4
-*.mov
-*.zip
 *.msi
+*.zip
+*.log
+.DS_Store
+Thumbs.db
 
+# ============================================================================
+# Runtime Storage, Media Outputs & Caches
+# ============================================================================
+uploads/
+outputs/
+temp/
+backend/storage/
+!backend/storage/uploads/.gitkeep
+
+# ============================================================================
+# Reproducible / Auto-Downloaded / User-Uploaded Assets
+# ============================================================================
+# Auto-downloaded RVM ONNX model (14.3 MB, SHA-256 verified by ai_matte_service.py)
+backend/assets/models/*.onnx
+
+# Auto-synthesized WAV sound effects (generated at runtime by sfx_mixer.py)
+backend/assets/sfx/*.wav
+
+# Auto-downloaded Google Fonts, licensed studio fonts, user uploads & shaped cache
+backend/assets/fonts/*.ttf
+backend/assets/fonts/*.otf
+backend/assets/fonts/custom/
 backend/assets/fonts/_shaped/
 
+# User-uploaded / test-generated / AI-generated backgrounds
+backend/assets/backgrounds/custom_*
+backend/assets/backgrounds/ai_room_*.jpg
+
+# Large media & binary exclusions (keep build/icon.ico tracked for Electron packaging)
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.avi
+*.wav
 *.ttf
 *.otf
-*.wav
 *.ico
-*.png
+!frontend/build/icon.ico

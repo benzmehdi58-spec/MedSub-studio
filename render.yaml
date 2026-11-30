@@ -8,9 +8,9 @@ services:
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
-      - key: HORMOZISUB_CORS_ORIGINS
+      - key: MEDSUB_CORS_ORIGINS
         value: "*"
-      - key: HORMOZISUB_MAX_RENDERS
+      - key: MEDSUB_MAX_RENDERS
         value: "1"
       - key: GROQ_API_KEY
         sync: false

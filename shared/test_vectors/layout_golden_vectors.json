@@ -1,0 +1,471 @@
+{
+  "spec_version": "1.0.0",
+  "tolerance": 1e-6,
+  "vectors": [
+    {
+      "id": "bg_fill_9_16",
+      "name": "Fill 9:16 from 16:9 source",
+      "category": "background",
+      "input": {
+        "src_w": 1920,
+        "src_h": 1080,
+        "seq_w": 1080,
+        "seq_h": 1920,
+        "fit_mode": "fill",
+        "user_scale": 1.0,
+        "pan_x": 0.0,
+        "pan_y": 0.0,
+        "rotation_deg": 0.0,
+        "crop_top": 0.0,
+        "crop_bottom": 0.0,
+        "crop_left": 0.0,
+        "crop_right": 0.0
+      },
+      "expected": {
+        "fit_mode": "fill",
+        "anchor": [0.5, 0.5],
+        "eff_src_w": 1920.0,
+        "eff_src_h": 1080.0,
+        "scale": 1.7777777777777777,
+        "fitted_w": 3413,
+        "fitted_h": 1920,
+        "pos_x": -1166,
+        "pos_y": 0,
+        "cx": 540.5,
+        "cy": 960.0,
+        "affine_matrix": [
+          [1.0, 0.0, -1166.0],
+          [0.0, 1.0, 0.0]
+        ],
+        "blur_layer": null
+      }
+    },
+    {
+      "id": "bg_fit_16_9",
+      "name": "Fit 16:9 from 9:16 source",
+      "category": "background",
+      "input": {
+        "src_w": 1080,
+        "src_h": 1920,
+        "seq_w": 1920,
+        "seq_h": 1080,
+        "fit_mode": "fit",
+        "user_scale": 1.0,
+        "pan_x": 0.0,
+        "pan_y": 0.0,
+        "rotation_deg": 0.0,
+        "crop_top": 0.0,
+        "crop_bottom": 0.0,
+        "crop_left": 0.0,
+        "crop_right": 0.0
+      },
+      "expected": {
+        "fit_mode": "fit",
+        "anchor": [0.5, 0.5],
+        "eff_src_w": 1080.0,
+        "eff_src_h": 1920.0,
+        "scale": 0.5625,
+        "fitted_w": 608,
+        "fitted_h": 1080,
+        "pos_x": 656,
+        "pos_y": 0,
+        "cx": 960.0,
+        "cy": 540.0,
+        "affine_matrix": [
+          [1.0, 0.0, 656.0],
+          [0.0, 1.0, 0.0]
+        ],
+        "blur_layer": null
+      }
+    },
+    {
+      "id": "bg_fit_blur_1_1",
+      "name": "Fit+Blur 1:1 with sigma 22 backdrop",
+      "category": "background",
+      "input": {
+        "src_w": 1920,
+        "src_h": 1080,
+        "seq_w": 1080,
+        "seq_h": 1080,
+        "fit_mode": "fit_blur",
+        "user_scale": 1.0,
+        "pan_x": 0.0,
+        "pan_y": 0.0,
+        "rotation_deg": 0.0,
+        "crop_top": 0.0,
+        "crop_bottom": 0.0,
+        "crop_left": 0.0,
+        "crop_right": 0.0
+      },
+      "expected": {
+        "fit_mode": "fit_blur",
+        "anchor": [0.5, 0.5],
+        "eff_src_w": 1920.0,
+        "eff_src_h": 1080.0,
+        "scale": 0.5625,
+        "fitted_w": 1080,
+        "fitted_h": 608,
+        "pos_x": 0,
+        "pos_y": 236,
+        "cx": 540.0,
+        "cy": 540.0,
+        "affine_matrix": [
+          [1.0, 0.0, 0.0],
+          [0.0, 1.0, 236.0]
+        ],
+        "blur_layer": {
+          "fitted_w": 1920,
+          "fitted_h": 1080,
+          "pos_x": -420,
+          "pos_y": 0,
+          "cx": 540.0,
+          "cy": 540.0,
+          "scale": 1.0,
+          "sigma": 22.0
+        }
+      }
+    },
+    {
+      "id": "bg_stretch_custom_aspect",
+      "name": "Stretch custom 4:5 aspect (1200x1500)",
+      "category": "background",
+      "input": {
+        "src_w": 1920,
+        "src_h": 1080,
+        "seq_w": 1200,
+        "seq_h": 1500,
+        "fit_mode": "stretch",
+        "user_scale": 1.0,
+        "pan_x": 0.0,
+        "pan_y": 0.0,
+        "rotation_deg": 0.0,
+        "crop_top": 0.0,
+        "crop_bottom": 0.0,
+        "crop_left": 0.0,
+        "crop_right": 0.0
+      },
+      "expected": {
+        "fit_mode": "stretch",
+        "anchor": [0.5, 0.5],
+        "eff_src_w": 1920.0,
+        "eff_src_h": 1080.0,
+        "scale_x": 0.625,
+        "scale_y": 1.3888888888888888,
+        "fitted_w": 1200,
+        "fitted_h": 1500,
+        "pos_x": 0,
+        "pos_y": 0,
+        "cx": 600.0,
+        "cy": 750.0,
+        "affine_matrix": [
+          [1.0, 0.0, 0.0],
+          [0.0, 1.0, 0.0]
+        ],
+        "blur_layer": null
+      }
+    },
+    {
+      "id": "bg_custom_zoomed_panned",
+      "name": "Custom zoomed 1.5x and panned (+10%, -5%)",
+      "category": "background",
+      "input": {
+        "src_w": 1920,
+        "src_h": 1080,
+        "seq_w": 1080,
+        "seq_h": 1920,
+        "fit_mode": "custom",
+        "user_scale": 1.5,
+        "pan_x": 10.0,
+        "pan_y": -5.0,
+        "rotation_deg": 0.0,
+        "crop_top": 0.0,
+        "crop_bottom": 0.0,
+        "crop_left": 0.0,
+        "crop_right": 0.0
+      },
+      "expected": {
+        "fit_mode": "custom",
+        "anchor": [0.5, 0.5],
+        "eff_src_w": 1920.0,
+        "eff_src_h": 1080.0,
+        "scale": 0.84375,
+        "fitted_w": 1620,
+        "fitted_h": 911,
+        "pos_x": -162,
+        "pos_y": 409,
+        "cx": 648.0,
+        "cy": 864.5,
+        "affine_matrix": [
+          [1.0, 0.0, -162.0],
+          [0.0, 1.0, 409.0]
+        ],
+        "blur_layer": null
+      }
+    },
+    {
+      "id": "bg_crop_rotated_pos45",
+      "name": "Cropped + Rotated background (+45deg CW)",
+      "category": "background_rotated",
+      "input": {
+        "src_w": 1000,
+        "src_h": 1000,
+        "seq_w": 1080,
+        "seq_h": 1920,
+        "fit_mode": "fit",
+        "user_scale": 1.0,
+        "pan_x": 0.0,
+        "pan_y": 0.0,
+        "rotation_deg": 45.0,
+        "crop_top": 10.0,
+        "crop_bottom": 10.0,
+        "crop_left": 20.0,
+        "crop_right": 20.0,
+        "local_test_point": [0.0, 0.0]
+      },
+      "expected": {
+        "fit_mode": "fit",
+        "anchor": [0.5, 0.5],
+        "eff_src_w": 600.0,
+        "eff_src_h": 800.0,
+        "crop_rect": { "x": 200, "y": 100, "width": 600, "height": 800 },
+        "scale": 1.8,
+        "fitted_w": 1080,
+        "fitted_h": 1440,
+        "pos_x": 0,
+        "pos_y": 240,
+        "cx": 540.0,
+        "cy": 960.0,
+        "affine_matrix": [
+          [0.7071067811865476, -0.7071067811865475, 667.2792206135785],
+          [0.7071067811865475, 0.7071067811865476, 69.04545573316546]
+        ],
+        "transformed_test_point": {
+          "x": 667.2792206135785,
+          "y": 69.04545573316546
+        }
+      }
+    },
+    {
+      "id": "bg_crop_rotated_neg30",
+      "name": "Cropped + Panned + Rotated background (-30deg CCW)",
+      "category": "background_rotated",
+      "input": {
+        "src_w": 1920,
+        "src_h": 1080,
+        "seq_w": 1920,
+        "seq_h": 1080,
+        "fit_mode": "fill",
+        "user_scale": 1.0,
+        "pan_x": 5.0,
+        "pan_y": 0.0,
+        "rotation_deg": -30.0,
+        "crop_top": 0.0,
+        "crop_bottom": 0.0,
+        "crop_left": 12.5,
+        "crop_right": 12.5,
+        "local_test_point": [0.0, 0.0]
+      },
+      "expected": {
+        "fit_mode": "fill",
+        "anchor": [0.5, 0.5],
+        "eff_src_w": 1440.0,
+        "eff_src_h": 1080.0,
+        "crop_rect": { "x": 240, "y": 0, "width": 1440, "height": 1080 },
+        "scale": 1.3333333333333333,
+        "fitted_w": 1920,
+        "fitted_h": 1440,
+        "pos_x": 96,
+        "pos_y": -180,
+        "cx": 1056.0,
+        "cy": 540.0,
+        "affine_matrix": [
+          [0.8660254037844387, 0.5, -135.3843876330612],
+          [-0.5, 0.8660254037844387, 396.4617092752041]
+        ],
+        "transformed_test_point": {
+          "x": -135.3843876330612,
+          "y": 396.4617092752041
+        }
+      }
+    },
+    {
+      "id": "speaker_fg_bottom_center",
+      "name": "Keyed foreground speaker bottom-center (0.5, 1.0) with scale/pan/rotation",
+      "category": "speaker_foreground",
+      "input": {
+        "src_w": 1080,
+        "src_h": 1920,
+        "seq_w": 1080,
+        "seq_h": 1920,
+        "fg_scale": 1.2,
+        "pan_x": 5.0,
+        "pan_y": -2.0,
+        "rotation_deg": 10.0
+      },
+      "expected": {
+        "anchor": [0.5, 1.0],
+        "base_scale": 1.0,
+        "base_w": 1080,
+        "base_h": 1920,
+        "fitted_w": 1296,
+        "fitted_h": 2304,
+        "dx": 54.0,
+        "dy": -38.4,
+        "anchor_x": 594.0,
+        "anchor_y": 1881.6,
+        "pos_x": -54,
+        "pos_y": -422,
+        "preserve_alpha": true
+      }
+    },
+    {
+      "id": "speaker_fg_landscape_to_portrait",
+      "name": "Keyed landscape speaker into 9:16 canvas bottom-center anchor",
+      "category": "speaker_foreground",
+      "input": {
+        "src_w": 1920,
+        "src_h": 1080,
+        "seq_w": 1080,
+        "seq_h": 1920,
+        "fg_scale": 0.85,
+        "pan_x": 0.0,
+        "pan_y": 0.0,
+        "rotation_deg": -15.0
+      },
+      "expected": {
+        "anchor": [0.5, 1.0],
+        "base_scale": 0.5625,
+        "base_w": 1080,
+        "base_h": 608,
+        "fitted_w": 918,
+        "fitted_h": 517,
+        "dx": 0.0,
+        "dy": 0.0,
+        "anchor_x": 540.0,
+        "anchor_y": 1920.0,
+        "pos_x": 81,
+        "pos_y": 1403,
+        "preserve_alpha": true
+      }
+    },
+    {
+      "id": "overlay_1080x1920",
+      "name": "Overlay rect @ 1080x1920 (scale 1.0 -> 240px)",
+      "category": "overlay",
+      "input": {
+        "seq_w": 1080,
+        "seq_h": 1920,
+        "x_percent": 50.0,
+        "y_percent": 20.0,
+        "scale": 1.0,
+        "rotation_deg": 0.0,
+        "opacity": 1.0,
+        "src_w": 512,
+        "src_h": 512
+      },
+      "expected": {
+        "anchor": [0.5, 0.5],
+        "width": 240,
+        "height": 240,
+        "center_x": 540,
+        "center_y": 384,
+        "pos_x": 420,
+        "pos_y": 264,
+        "opacity": 1.0
+      }
+    },
+    {
+      "id": "overlay_1920x1080",
+      "name": "Overlay rect @ 1920x1080 (scale 1.5 -> 640x320)",
+      "category": "overlay",
+      "input": {
+        "seq_w": 1920,
+        "seq_h": 1080,
+        "x_percent": 80.0,
+        "y_percent": 25.0,
+        "scale": 1.5,
+        "rotation_deg": 0.0,
+        "opacity": 0.85,
+        "src_w": 800,
+        "src_h": 400
+      },
+      "expected": {
+        "anchor": [0.5, 0.5],
+        "width": 640,
+        "height": 320,
+        "center_x": 1536,
+        "center_y": 270,
+        "pos_x": 1216,
+        "pos_y": 110,
+        "opacity": 0.85
+      }
+    },
+    {
+      "id": "subtitle_safe_margin_top",
+      "name": "Subtitle safe margin clamping top (style.y = 2 -> clamped >= 5%)",
+      "category": "subtitle",
+      "input": {
+        "style_y_percent": 2.0,
+        "seq_w": 1080,
+        "seq_h": 1920
+      },
+      "expected": {
+        "y": 96,
+        "center_x": 540,
+        "y_percent": 5.0,
+        "safe_margin_x": 54,
+        "safe_margin_y": 96,
+        "clamped": true
+      }
+    },
+    {
+      "id": "subtitle_safe_margin_bottom",
+      "name": "Subtitle safe margin clamping bottom (style.y = 98 -> clamped <= 95%)",
+      "category": "subtitle",
+      "input": {
+        "style_y_percent": 98.0,
+        "seq_w": 1920,
+        "seq_h": 1080
+      },
+      "expected": {
+        "y": 1026,
+        "center_x": 960,
+        "y_percent": 95.0,
+        "safe_margin_x": 96,
+        "safe_margin_y": 54,
+        "clamped": true
+      }
+    },
+    {
+      "id": "alpha_preservation_speaker_warp",
+      "name": "Alpha channel preservation on foreground bottom-center RGBA warp",
+      "category": "alpha_preservation",
+      "input": {
+        "src_w": 200,
+        "src_h": 300,
+        "seq_w": 400,
+        "seq_h": 600,
+        "fg_scale": 0.75,
+        "pan_x": 0.0,
+        "pan_y": 0.0,
+        "rotation_deg": 15.0
+      },
+      "expected": {
+        "anchor": [0.5, 1.0],
+        "base_scale": 2.0,
+        "base_w": 400,
+        "base_h": 600,
+        "fitted_w": 300,
+        "fitted_h": 450,
+        "anchor_x": 200.0,
+        "anchor_y": 600.0,
+        "pos_x": 50,
+        "pos_y": 150,
+        "preserve_alpha": true,
+        "border_value_rgba": [0, 0, 0, 0],
+        "expected_corner_alpha": 0,
+        "expected_core_alpha": 255
+      }
+    }
+  ]
+}

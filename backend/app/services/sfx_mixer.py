@@ -21,10 +21,25 @@ from scipy.io import wavfile
 from ..config import SFX_DIR
 from ..models import EnrichedSubtitleCue, SfxTriggerType
 
-logger = logging.getLogger("hormozisub.sfx")
+logger = logging.getLogger("medsub.sfx")
 
-SAMPLE_RATE = 44100
+SAMPLE_RATE = 48000
 SFX_NAMES: Tuple[str, ...] = ("whoosh", "pop", "cash", "error", "click")
+
+
+def find_peak_sample_offset(samples: np.ndarray, sr: int = SAMPLE_RATE) -> int:
+    """Locate the 20ms RMS energy peak offset (in samples) as in Pipeline B (`mix.py`)."""
+    if len(samples) == 0:
+        return 0
+    mono = np.mean(samples, axis=1) if samples.ndim == 2 else samples
+    win = max(1, int(round(0.020 * sr)))
+    if len(mono) <= win:
+        return int(np.argmax(np.abs(mono)))
+    sq = mono.astype(np.float64) ** 2
+    csum = np.concatenate(([0.0], np.cumsum(sq)))
+    rms_win = csum[win:] - csum[:-win]
+    best_start = int(np.argmax(rms_win))
+    return best_start + win // 2
 
 
 def _to_int16_stereo(left: np.ndarray, right: Optional[np.ndarray] = None, peak: float = 0.85) -> np.ndarray:
@@ -239,9 +254,15 @@ class SfxMixer:
             if clip is None or len(clip) == 0:
                 continue
 
-            # Place at exact millisecond of cue.start (or first word start)
-            timestamp = cue.words[0].start if cue.words else cue.start
-            start_sample = max(0, int(round(timestamp * SAMPLE_RATE)))
+            # Place so the 20ms RMS acoustic peak lands on the exact visual beat (`timestamp - peak_offset`)
+            custom_sfx_start = getattr(cue.visual_plan, "sfx_start", None)
+            if custom_sfx_start is not None:
+                timestamp = float(custom_sfx_start)
+            else:
+                timestamp = cue.words[0].start if cue.words else cue.start
+
+            peak_offset = find_peak_sample_offset(clip, SAMPLE_RATE)
+            start_sample = max(0, int(round(timestamp * SAMPLE_RATE)) - peak_offset)
             if start_sample >= total_samples:
                 continue
 

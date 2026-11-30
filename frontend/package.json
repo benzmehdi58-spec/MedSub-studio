@@ -11,6 +11,8 @@
     "build": "vite build",
     "preview": "vite preview",
     "format": "oxfmt",
+    "test": "vitest run",
+    "test:e2e": "playwright test",
     "electron:start": "electron .",
     "electron:dist": "electron-builder --win nsis"
   },
@@ -18,12 +20,14 @@
     "appId": "com.medsub.studio",
     "productName": "MedSub Studio",
     "electronDist": "node_modules/electron/dist",
-    "electronVersion": "34.3.0",
+    "electronVersion": "45.2.3",
     "directories": {
       "output": "../release"
     },
     "win": {
-      "target": ["nsis"],
+      "target": [
+        "nsis"
+      ],
       "icon": "build/icon.ico",
       "signAndEditExecutable": false,
       "artifactName": "MedSub-Studio-Setup-${version}.exe"
@@ -46,14 +50,20 @@
       {
         "from": "../dist/MedSub",
         "to": "backend"
+      },
+      {
+        "from": "../backend/assets/models/rvm_mobilenetv3_fp32.onnx",
+        "to": "models/rvm_mobilenetv3_fp32.onnx"
       }
     ]
   },
   "dependencies": {
     "react": "^19.0.0",
-    "react-dom": "^19.0.0"
+    "react-dom": "^19.0.0",
+    "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.0",
     "@tailwindcss/vite": "^4.0.0",
     "@types/node": "^22.0.0",
     "@types/react": "^19.0.0",
@@ -64,6 +74,7 @@
     "oxfmt": "^0.76.0",
     "tailwindcss": "^4.0.0",
     "typescript": "^5.7.0",
-    "vite": "^8.0.5"
+    "vite": "^8.0.5",
+    "vitest": "^5.1.0"
   }
 }

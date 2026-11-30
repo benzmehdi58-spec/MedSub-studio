@@ -21,6 +21,7 @@ COPY backend/requirements.txt ./backend/requirements.txt
 RUN pip install --no-cache-dir -r backend/requirements.txt
 
 COPY backend/ ./backend/
+COPY shared/ ./shared/
 COPY --from=frontend-build /frontend/dist ./frontend/dist
 
 # Ensure writable directories for Hugging Face Spaces non-root user (uid=1000)

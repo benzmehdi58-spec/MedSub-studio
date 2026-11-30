@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 300" width="100%" height="100%">
+  <g transform="translate(0, 300) scale(1, -1)">
+    <path d="M97 42Q84 42 74 51L6 120Q0 125 0.0 133.0Q0 141 6 146Q11 152 19.0 152.0Q27 152 32 146L97 82L268 253Q273 258 281.0 258.0Q289 258 294 253Q300 247 300.0 239.5Q300 232 294 226L120 51Q110 42 97 42Z" fill="currentColor" />
+  </g>
+</svg>

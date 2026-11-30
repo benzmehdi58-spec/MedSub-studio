@@ -38,7 +38,7 @@ from ..config import (
 from ..models import EnrichedSubtitleCue, TargetLanguage, VisualCuePlan, WordTiming
 from .video_pipeline import probe_audio_duration
 
-logger = logging.getLogger("hormozisub.transcriber")
+logger = logging.getLogger("medsub.transcriber")
 
 
 def format_srt_timestamp(seconds: float) -> str:
@@ -524,7 +524,7 @@ class AudioTranscriber:
                 f"- Keep every cue concise (strictly <= {max_words_per_cue} words) and aligned to the exact spoken phrase window."
             )
         return (
-            "TARGET LANGUAGE: 'en' (English Hormozi-Style Captions).\n"
+            "TARGET LANGUAGE: 'en' (English Kinetic Word-by-Word Captions).\n"
             "- Translate the Algerian Darija speech into punchy, high-retention English short-form captions.\n"
             f"- Keep every cue concise (strictly <= {max_words_per_cue} words) and aligned to the exact spoken phrase window."
         )

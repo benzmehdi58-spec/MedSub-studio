@@ -14,6 +14,8 @@ from typing import Dict, List, Tuple
 # Filesystem layout
 # --------------------------------------------------------------------------- #
 IS_FROZEN = getattr(sys, "frozen", False)
+_ENV_DATA_DIR = os.getenv("MEDSUB_DATA_DIR") or ""
+_ENV_MODELS_DIR = os.getenv("MEDSUB_MODELS_DIR") or ""
 
 if IS_FROZEN:
     BUNDLE_DIR: Path = Path(sys._MEIPASS)
@@ -22,15 +24,20 @@ if IS_FROZEN:
     ASSETS_DIR: Path = BUNDLE_DIR / "assets"
     FONTS_DIR: Path = ASSETS_DIR / "fonts"
     CUSTOM_FONTS_DIR: Path = FONTS_DIR / "custom"
+    BRAND_DIR: Path = ASSETS_DIR / "brand"
+    ICONS_DIR: Path = ASSETS_DIR / "icons"
     SFX_DIR: Path = APP_DIR / "assets" / "sfx"
+    ASSETS_MODELS_DIR: Path = ASSETS_DIR / "models"
 
-    STORAGE_DIR: Path = APP_DIR / "storage"
+    STORAGE_DIR: Path = Path(_ENV_DATA_DIR).expanduser() if _ENV_DATA_DIR.strip() else (APP_DIR / "storage")
     UPLOADS_DIR: Path = STORAGE_DIR / "uploads"
     UPLOADED_FONTS_DIR: Path = UPLOADS_DIR / "fonts"
     OUTPUTS_DIR: Path = STORAGE_DIR / "outputs"
     BROLL_CACHE_DIR: Path = STORAGE_DIR / "broll_cache"
+    STORAGE_MODELS_DIR: Path = STORAGE_DIR / "models"
     TEMP_DIR: Path = OUTPUTS_DIR / ".tmp"
 
+    MODELS_DIR: Path = Path(_ENV_MODELS_DIR).expanduser() if _ENV_MODELS_DIR.strip() else STORAGE_MODELS_DIR
     FRONTEND_DIR: Path = BUNDLE_DIR / "frontend"
 else:
     BACKEND_DIR: Path = Path(__file__).resolve().parent.parent
@@ -39,16 +46,28 @@ else:
     ASSETS_DIR: Path = BACKEND_DIR / "assets"
     FONTS_DIR: Path = ASSETS_DIR / "fonts"
     CUSTOM_FONTS_DIR: Path = FONTS_DIR / "custom"
+    BRAND_DIR: Path = ASSETS_DIR / "brand"
+    ICONS_DIR: Path = ASSETS_DIR / "icons"
     SFX_DIR: Path = ASSETS_DIR / "sfx"
+    ASSETS_MODELS_DIR: Path = ASSETS_DIR / "models"
 
-    STORAGE_DIR: Path = BACKEND_DIR / "storage"
+    STORAGE_DIR: Path = Path(_ENV_DATA_DIR).expanduser() if _ENV_DATA_DIR.strip() else (BACKEND_DIR / "storage")
     UPLOADS_DIR: Path = STORAGE_DIR / "uploads"
     UPLOADED_FONTS_DIR: Path = UPLOADS_DIR / "fonts"
     OUTPUTS_DIR: Path = STORAGE_DIR / "outputs"
     BROLL_CACHE_DIR: Path = STORAGE_DIR / "broll_cache"
+    STORAGE_MODELS_DIR: Path = STORAGE_DIR / "models"
     TEMP_DIR: Path = OUTPUTS_DIR / ".tmp"
 
+    MODELS_DIR: Path = Path(_ENV_MODELS_DIR).expanduser() if _ENV_MODELS_DIR.strip() else ASSETS_MODELS_DIR
     FRONTEND_DIR: Path = PROJECT_ROOT / "frontend"
+
+RVM_MODEL_FILENAME: str = "rvm_mobilenetv3_fp32.onnx"
+RVM_MODEL_URL: str = (
+    "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx"
+)
+RVM_MODEL_SHA256: str = "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828"
+RVM_MODEL_BYTES: int = 14975696
 
 
 def _load_dotenv_files() -> None:
@@ -85,14 +104,18 @@ _load_dotenv_files()
 
 ALL_DIRECTORIES: Tuple[Path, ...] = (
     ASSETS_DIR,
+    ASSETS_MODELS_DIR,
     FONTS_DIR,
     CUSTOM_FONTS_DIR,
+    BRAND_DIR,
+    ICONS_DIR,
     SFX_DIR,
     STORAGE_DIR,
     UPLOADS_DIR,
     UPLOADED_FONTS_DIR,
     OUTPUTS_DIR,
     BROLL_CACHE_DIR,
+    STORAGE_MODELS_DIR,
     TEMP_DIR,
     FRONTEND_DIR,
 )
@@ -170,17 +193,18 @@ API_PREFIX = "/api"
 
 CORS_ORIGINS: List[str] = [
     origin.strip()
-    for origin in os.getenv("HORMOZISUB_CORS_ORIGINS", "*").split(",")
+    for origin in os.getenv("MEDSUB_CORS_ORIGINS", "*").split(",")
     if origin.strip()
 ]
 
-MAX_CONCURRENT_RENDERS: int = int(os.getenv("HORMOZISUB_MAX_RENDERS", "2"))
+MAX_CONCURRENT_RENDERS: int = int(os.getenv("MEDSUB_MAX_RENDERS", "2"))
 
 MAX_AUDIO_UPLOAD_BYTES: int = 500 * 1024 * 1024   # 500 MB
 MAX_SRT_UPLOAD_BYTES: int = 5 * 1024 * 1024       # 5 MB
 MAX_FONT_UPLOAD_BYTES: int = 25 * 1024 * 1024     # 25 MB
 
-ALLOWED_AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".webm", ".mp4"}
+ALLOWED_AUDIO_EXTENSIONS = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".webm", ".mp4", ".mov", ".mkv"}
+ALLOWED_VIDEO_EXTENSIONS = {".mp4", ".mov", ".mkv", ".webm"}
 ALLOWED_SRT_EXTENSIONS = {".srt"}
 ALLOWED_FONT_EXTENSIONS = {".ttf", ".otf"}
 DOWNLOADABLE_EXTENSIONS = {
@@ -232,11 +256,25 @@ DEFAULT_RENDER_SETTINGS: Dict[str, object] = {
     # Phase 2 + Phase 3 AI & Motion Graphics toggles
     "target_language": "darija_mixed",
     "enable_kinetic_text": True,
-    "enable_emojis": True,
+    "enable_emojis": False,
     "enable_motion_graphics": True,
     "enable_sfx": True,
     "enable_broll": False,
     "sfx_volume_db": -12.0,
+    # Phase 4 Unified Speaker Video, Chroma Key, Camera Rig & Mastering toggles
+    "enable_smart_cut": False,
+    "enable_speaker_video": True,
+    "enable_chroma_key": False,
+    "enable_auto_zoom": True,
+    "studio_theme": "room_teal_slats",
+    "bg_blur": 8.0,
+    "bg_dim": -8.0,
+    "bg_warmth": 0.0,
+    "bg_scale": 1.0,
+    "bg_pan_x": 0.0,
+    "bg_pan_y": 0.0,
+    "enable_speaker_shadow": True,
+    "enable_audio_mastering": True,
 }
 
 # --------------------------------------------------------------------------- #
@@ -249,6 +287,7 @@ class PresetFont:
     weight: int
     display_name: str
     urls: Tuple[str, ...]
+    ext: str = ".ttf"
 
 
 PRESET_FONTS: Dict[str, PresetFont] = {
@@ -261,6 +300,30 @@ PRESET_FONTS: Dict[str, PresetFont] = {
             "https://fonts.gstatic.com/s/cairo/v31/SLXgc1nY6HkvangtZmpQdkhzfH5lkSs2SgRjCAGMQ1z0hAc5W1Q.ttf",
             "https://raw.githubusercontent.com/google/fonts/main/ofl/cairo/Cairo%5Bslnt%2Cwght%5D.ttf",
         ),
+    ),
+    "Thmanyah-Bold": PresetFont(
+        key="Thmanyah-Bold",
+        family="Thmanyah Serif Text",
+        weight=700,
+        display_name="Thmanyah Serif Bold (Studio)",
+        urls=(),
+        ext=".otf",
+    ),
+    "DINNextLTArabic-Bold": PresetFont(
+        key="DINNextLTArabic-Bold",
+        family="DIN Next LT Arabic",
+        weight=700,
+        display_name="DIN Next Arabic Bold",
+        urls=(),
+        ext=".ttf",
+    ),
+    "LyonArabic-Bold": PresetFont(
+        key="LyonArabic-Bold",
+        family="Lyon Arabic Display",
+        weight=700,
+        display_name="Lyon Arabic Display Bold",
+        urls=(),
+        ext=".otf",
     ),
     "Tajawal-Bold": PresetFont(
         key="Tajawal-Bold",
@@ -298,14 +361,14 @@ DEFAULT_FONT_KEY = "Cairo-Bold"
 FONT_DOWNLOAD_TIMEOUT_SECONDS = 30
 
 # --------------------------------------------------------------------------- #
-# Video encoding
+# Video encoding (CPU-optimized defaults for Windows Desktop)
 # --------------------------------------------------------------------------- #
-X264_PRESET: str = os.getenv("HORMOZISUB_X264_PRESET", "medium")
-X264_CRF: int = int(os.getenv("HORMOZISUB_X264_CRF", "16"))
-AUDIO_BITRATE: str = os.getenv("HORMOZISUB_AUDIO_BITRATE", "192k")
+X264_PRESET: str = os.getenv("MEDSUB_X264_PRESET", "veryfast")
+X264_CRF: int = int(os.getenv("MEDSUB_X264_CRF", "18"))
+AUDIO_BITRATE: str = os.getenv("MEDSUB_AUDIO_BITRATE", "192k")
 
 _CODEC_EXTENSIONS: Dict[str, str] = {"MJPG": ".avi", "FFV1": ".mkv", "HFYU": ".avi", "mp4v": ".mp4"}
-_FORCED_CODEC = os.getenv("HORMOZISUB_INTERMEDIATE_CODEC", "").strip()
+_FORCED_CODEC = os.getenv("MEDSUB_INTERMEDIATE_CODEC", "").strip()
 INTERMEDIATE_CODECS: Tuple[Tuple[str, str], ...] = tuple(
     ([(_FORCED_CODEC, _CODEC_EXTENSIONS[_FORCED_CODEC])] if _FORCED_CODEC in _CODEC_EXTENSIONS else [])
     + [(codec, ext) for codec, ext in _CODEC_EXTENSIONS.items() if codec != _FORCED_CODEC]
@@ -315,7 +378,7 @@ INTERMEDIATE_CODECS: Tuple[Tuple[str, str], ...] = tuple(
 @lru_cache(maxsize=1)
 def resolve_ffmpeg_binary() -> str:
     """Locate an FFmpeg executable."""
-    env_path = os.getenv("MEDSUB_FFMPEG") or os.getenv("HORMOZISUB_FFMPEG")
+    env_path = os.getenv("MEDSUB_FFMPEG")
     if env_path and Path(env_path).exists():
         return env_path
 

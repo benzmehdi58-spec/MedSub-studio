@@ -11,6 +11,7 @@ interface Window {
     showSaveProjectDialog: (defaultName?: string) => Promise<string | null>;
     showOpenMediaDialog: () => Promise<string | null>;
     showOpenSrtDialog: () => Promise<{ filePath: string; content: string } | null>;
+    getPathForFile?: (file: File) => string | null;
     saveFile: (filePath: string, content: any) => Promise<{ success: boolean; error?: string }>;
     readFile: (filePath: string) => Promise<{ success: boolean; data?: string; error?: string }>;
     getAppVersion: () => Promise<string>;

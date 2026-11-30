@@ -26,7 +26,7 @@ from ..models import (
     VisualCuePlan,
 )
 
-logger = logging.getLogger("hormozisub.director")
+logger = logging.getLogger("medsub.director")
 
 _VALID_EMPHASIS = {"normal", "pop", "shake_red", "bounce"}
 _VALID_MOTION_GRAPHIC = {"none", "stat_badge", "cta_bio", "cta_follow"}
@@ -79,7 +79,7 @@ class AIDirector:
         ]
 
         system_prompt = (
-            "You are a Principal Short-Form Video Director specializing in Alex Hormozi / Iman Gadzhi style "
+            "You are a Principal Short-Form Video Director specializing in high-retention short-form "
             "Algerian Darija + Tech/Business reels.\n"
             "Analyze the provided subtitle cues and produce a `VisualCuePlan` for EVERY cue.\n\n"
             "FIELD SPECIFICATIONS:\n"

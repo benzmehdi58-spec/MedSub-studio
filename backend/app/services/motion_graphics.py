@@ -25,9 +25,11 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 from ..config import KINETIC_ENTRANCE_FRAMES
 from ..models import EmphasisType, MotionGraphicType, RenderConfig, VisualCuePlan
 from ..utils.color_utils import hex_to_rgb
+from .card_compositor import StudioCardCompositor
+from .kit_math import clamp, ease_out_back, kick, lerp, spring
 from .rtl_layout import shape_word
 
-logger = logging.getLogger("hormozisub.motion_graphics")
+logger = logging.getLogger("medsub.motion_graphics")
 
 
 @dataclass(frozen=True)
@@ -80,42 +82,54 @@ def compute_kinetic_transform(
         )
 
     idx = min(max(0, anim_frame), KINETIC_ENTRANCE_FRAMES - 1)
+    u = clamp(idx / float(max(1, KINETIC_ENTRANCE_FRAMES - 1)), 0.0, 1.0)
+    t_local = u * 0.16
+
     if emphasis == "pop":
+        scale = lerp(0.84, 1.0, ease_out_back(u, overshoot=2.1))
+        angle = -2.2 * kick(t_local, 0.0, dur=0.14, amp=1.0)
         return KineticTransform(
-            scale=_POP_SCALES[idx],
+            scale=round(scale, 4),
             dx=0,
             dy=0,
-            angle_deg=-1.8 if idx in (1, 2) else 0.0,
+            angle_deg=round(angle, 2),
             box_rgb_override=box_override,
             is_animated=True,
         )
     if emphasis == "bounce":
+        sp = spring(t_local * 2.2, freq=14.0, damp=6.5)
+        scale = lerp(0.86, 1.0, sp)
+        dy = int(round(-18.0 * kick(t_local, 0.0, dur=0.16, amp=1.0)))
         return KineticTransform(
-            scale=_BOUNCE_SCALES[idx],
+            scale=round(scale, 4),
             dx=0,
-            dy=_BOUNCE_DY[idx],
+            dy=dy,
             angle_deg=0.0,
             box_rgb_override=box_override,
             is_animated=True,
         )
     if emphasis == "shake_red":
+        scale = lerp(0.88, 1.0, ease_out_back(u, overshoot=1.8))
+        osc = (-1 if idx % 2 == 0 else 1) * (1.0 - u)
+        dx = int(round(10.0 * osc))
+        angle = round(2.6 * osc, 2)
         return KineticTransform(
-            scale=_SHAKE_SCALES[idx],
-            dx=_SHAKE_DX[idx],
+            scale=round(scale, 4),
+            dx=dx,
             dy=0,
-            angle_deg=_SHAKE_ANGLES[idx],
+            angle_deg=angle,
             box_rgb_override=box_override,
             is_animated=True,
         )
-    # "normal" subtle entrance
-    scale = _NORMAL_SCALES[idx]
+    # "normal" subtle analytical spring entrance
+    scale = lerp(0.93, 1.0, ease_out_back(u, overshoot=1.25))
     return KineticTransform(
-        scale=scale,
+        scale=round(scale, 4),
         dx=0,
         dy=0,
         angle_deg=0.0,
         box_rgb_override=box_override,
-        is_animated=(scale != 1.0),
+        is_animated=(abs(scale - 1.0) > 0.008),
     )
 
 
@@ -233,7 +247,7 @@ def _render_base_emoji_sprite(emoji_text: str, base_size: int) -> Image.Image:
 
 
 class MotionGraphicsCompositor:
-    """Composites floating 3D emojis and upper-canvas motion graphic UI cards."""
+    """Composites Pipeline B high-craft Studio Cards onto the 1080x1920 canvas."""
 
     def __init__(
         self,
@@ -244,9 +258,14 @@ class MotionGraphicsCompositor:
         self.config = config
         self.font = font
         self.reshaper = reshaper
+        self._studio_cards = StudioCardCompositor(
+            font=font,
+            reshaper=reshaper,
+            canvas_size=(config.width, config.height),
+        )
 
     # ------------------------------------------------------------------ #
-    # Floating 3D Emoji / Icon Layer
+    # Floating 3D Emoji / Icon Layer (Deprecated per Merger Blueprint)
     # ------------------------------------------------------------------ #
     def draw_floating_emoji(
         self,
@@ -255,32 +274,11 @@ class MotionGraphicsCompositor:
         word_box: Tuple[int, int, int, int],
         anim_frame: int = 8,
     ) -> None:
-        """Render `emoji_text` centered directly above the active word's highlight box."""
-        clean_emoji = (emoji_text or "").strip()
-        if not clean_emoji or not self.config.enable_emojis:
-            return
-
-        x1, y1, x2, _y2 = word_box
-        base_size = max(56, min(104, int(round(self.config.font_size * 1.05))))
-        sprite = _render_base_emoji_sprite(clean_emoji, base_size)
-
-        scale_idx = min(max(0, anim_frame), len(_EMOJI_SCALES) - 1)
-        scale = _EMOJI_SCALES[scale_idx] if self.config.enable_kinetic_text else 1.0
-        if abs(scale - 1.0) > 0.01:
-            new_w = max(16, int(round(sprite.width * scale)))
-            new_h = max(16, int(round(sprite.height * scale)))
-            sprite = sprite.resize((new_w, new_h), Image.Resampling.BICUBIC)
-
-        center_x = (x1 + x2) // 2
-        # Float directly above the active highlight box
-        float_offset_y = -6 if anim_frame in (2, 3) else 0
-        paste_x = max(8, min(self.config.width - sprite.width - 8, center_x - sprite.width // 2))
-        paste_y = max(12, y1 - sprite.height + 10 + float_offset_y)
-
-        self._alpha_paste(canvas, sprite, (paste_x, paste_y))
+        """Deprecated per Merger Blueprint (Section 3.2): floating emoji badges are disabled."""
+        return
 
     # ------------------------------------------------------------------ #
-    # Programmatic Motion Graphic Overlays (`stat_badge`, `cta_bio`, `cta_follow`)
+    # High-Craft Studio Cards (`stat_badge`, `spotlight`, `cta_bio`, etc.)
     # ------------------------------------------------------------------ #
     def draw_motion_graphic(
         self,
@@ -288,49 +286,15 @@ class MotionGraphicsCompositor:
         visual_plan: VisualCuePlan,
         cue_frame_offset: int = 12,
     ) -> None:
-        """Draw sleek UI overlay cards on the upper half of the 1080x1920 canvas."""
+        """Draw Pipeline B high-craft studio overlay cards on the upper half of the canvas."""
         if not self.config.enable_motion_graphics:
             return
-        mg_type: MotionGraphicType = visual_plan.motion_graphic
-        if mg_type == "none":
-            return
-
-        text = (visual_plan.graphic_text or "").strip()
-        if not text:
-            defaults_by_type = {
-                "spotlight": "MVP 🚀",
-                "stat_badge": "10x Speed 📈",
-                "mistake_stamp": "خطأ شائع ❌",
-                "solution_stamp": "الحل الأفضل ✅",
-                "step_badge": "الخطوة 01 ⚡",
-                "notification_toast": "🔔 New Client Order",
-                "cta_bio": "اللينك راه في البايو 🔗",
-                "cta_follow": "دير أبوني +",
-                "neon_tape": "⚡ سر النجاح",
-            }
-            text = defaults_by_type.get(mg_type, "10x Value 🔥")
-
-        card = self._build_card_sprite(mg_type, text, visual_plan.emphasis_type, cue_frame_offset)
-        m_scale = float(visual_plan.motion_scale or 1.0)
-        if abs(m_scale - 1.0) > 0.02:
-            new_w = max(48, int(round(card.width * m_scale)))
-            new_h = max(32, int(round(card.height * m_scale)))
-            card = card.resize((new_w, new_h), Image.Resampling.BICUBIC)
-
-        # Slide-in spring easing over the first 10 frames of the cue
-        slide_progress = min(1.0, max(0.0, (cue_frame_offset + 1) / 10.0))
-        c1 = 1.70158
-        c3 = c1 + 1.0
-        eased = 1.0 + c3 * pow(slide_progress - 1.0, 3) + c1 * pow(slide_progress - 1.0, 2)
-
-        y_pct = float(visual_plan.motion_y if visual_plan.motion_y is not None else 14.0) / 100.0
-        x_pct = float(visual_plan.motion_x if visual_plan.motion_x is not None else 50.0) / 100.0
-        target_y = int(round(self.config.height * y_pct)) - card.height // 2
-        start_y = -card.height
-        current_y = int(round(start_y + (target_y - start_y) * eased))
-        paste_x = max(16, min(self.config.width - card.width - 16, int(round(self.config.width * x_pct)) - card.width // 2))
-
-        self._alpha_paste(canvas, card, (paste_x, max(20, current_y)))
+        self._studio_cards.draw_motion_graphic(
+            canvas=canvas,
+            visual_plan=visual_plan,
+            cue_frame_offset=cue_frame_offset,
+            fps=self.config.fps,
+        )
 
     def _build_card_sprite(
         self,

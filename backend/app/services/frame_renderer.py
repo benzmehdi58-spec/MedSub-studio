@@ -19,6 +19,7 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from ..models import RenderConfig, VisualCuePlan
 from ..utils.color_utils import hex_to_rgb
+from .background_engine import build_studio_background
 from .motion_graphics import MotionGraphicsCompositor, compute_kinetic_transform
 from .rtl_layout import RTLLayoutEngine, TextLayout, WordBox
 
@@ -52,6 +53,7 @@ class FrameRenderer:
             stroke_width=config.stroke_width,
             word_spacing=config.word_spacing,
             line_spacing=config.line_spacing,
+            box_padding_x=config.box_padding_x,
             box_padding_y=config.box_padding_y,
             max_line_width=config.max_line_width,
             reshaper=reshaper,
@@ -83,8 +85,11 @@ class FrameRenderer:
     # ------------------------------------------------------------------ #
     def blank_frame(self) -> Image.Image:
         if self._blank is None:
+            theme = (getattr(self.config, "studio_theme", "none") or "none").strip().lower()
             if self.config.transparent_bg:
                 self._blank = Image.new("RGBA", self.size, (0, 0, 0, 0))
+            elif theme != "none":
+                self._blank = build_studio_background(theme, self.size[0], self.size[1]).copy()
             else:
                 self._blank = Image.new("RGB", self.size, self.green_rgb)
         return self._blank.copy()
@@ -98,16 +103,20 @@ class FrameRenderer:
         cue_frame_offset: int = 12,
         background_frame: Optional[Image.Image] = None,
         prev_active_index: Optional[int] = None,
+        force_rgba: bool = False,
     ) -> Image.Image:
         """Render one visual state to an RGB or RGBA PIL image."""
         cfg = self.config
-        transparent = cfg.transparent_bg
-        if background_frame is not None:
+        transparent = cfg.transparent_bg or force_rgba
+        theme = (getattr(cfg, "studio_theme", "none") or "none").strip().lower()
+        if background_frame is not None and not force_rgba:
             image = background_frame.resize(self.size, Image.Resampling.BILINEAR).convert(
                 "RGBA" if transparent else "RGB"
             )
         elif transparent:
             image = Image.new("RGBA", self.size, (0, 0, 0, 0))
+        elif theme != "none":
+            image = build_studio_background(theme, self.size[0], self.size[1]).copy()
         else:
             image = Image.new("RGB", self.size, self.green_rgb)
 
@@ -158,11 +167,11 @@ class FrameRenderer:
                     int(round(prev_padded[3] + (padded_box[3] - prev_padded[3]) * ease)),
                 )
 
-        # Layer 2 (static path): highlight box behind the active word when not kinetically transformed
+        # Layer 2 (static path): anti-aliased highlight box behind the active word when not kinetically transformed
         if active_word_box is not None and padded_box is not None and not kinetic.is_animated:
             x1, y1, x2, y2 = padded_box
             radius = max(0, min(cfg.box_radius, (x2 - x1) // 2, (y2 - y1) // 2))
-            draw.rounded_rectangle((x1, y1, x2, y2), radius=radius, fill=box_fill)
+            self._draw_aa_rounded_rect(image, (x1, y1, x2, y2), radius, effective_box_rgb)
 
         # Layer 3a: subtle drop shadow (solid background path)
         if not transparent and cfg.shadow_enabled and cfg.shadow_opacity > 0:
@@ -261,11 +270,7 @@ class FrameRenderer:
         local_x2 = margin + (x2 - x1)
         local_y2 = margin + (y2 - y1)
         radius = max(0, min(cfg.box_radius, (local_x2 - local_x1) // 2, (local_y2 - local_y1) // 2))
-        p_draw.rounded_rectangle(
-            (local_x1, local_y1, local_x2, local_y2),
-            radius=radius,
-            fill=(*box_rgb, 255),
-        )
+        self._draw_aa_rounded_rect(patch, (local_x1, local_y1, local_x2, local_y2), radius, box_rgb)
 
         local_origin_x = word.origin_x - x1 + margin
         local_baseline_y = word.baseline_y - y1 + margin
@@ -350,6 +355,46 @@ class FrameRenderer:
         patch = Image.new("RGBA", (x1 - x0, y1 - y0), (*self.shadow_rgb, 0))
         patch.putalpha(mask)
         image.alpha_composite(patch, (x0, y0))
+
+    @staticmethod
+    def _draw_aa_rounded_rect(
+        canvas: Image.Image,
+        bbox: Tuple[int, int, int, int],
+        radius: int,
+        rgb: Tuple[int, int, int],
+        alpha: int = 255,
+    ) -> None:
+        """Draw a 4x-supersampled anti-aliased rounded rectangle for smooth alpha edges."""
+        x1, y1, x2, y2 = bbox
+        rw = x2 - x1
+        rh = y2 - y1
+        if rw <= 0 or rh <= 0:
+            return
+        scale = 4
+        mask = Image.new("L", (rw * scale, rh * scale), 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            (0, 0, rw * scale - 1, rh * scale - 1),
+            radius=max(0, int(radius)) * scale,
+            fill=max(0, min(255, int(alpha))),
+        )
+        aa_mask = mask.resize((rw, rh), Image.Resampling.LANCZOS)
+
+        cw, ch = canvas.size
+        cx1 = max(0, x1)
+        cy1 = max(0, y1)
+        cx2 = min(cw, x2)
+        cy2 = min(ch, y2)
+        if cx2 <= cx1 or cy2 <= cy1:
+            return
+        if cx1 != x1 or cy1 != y1 or cx2 != x2 or cy2 != y2:
+            aa_mask = aa_mask.crop((cx1 - x1, cy1 - y1, cx2 - x1, cy2 - y1))
+
+        if canvas.mode == "RGBA":
+            patch = Image.new("RGBA", (cx2 - cx1, cy2 - cy1), (*rgb, 0))
+            patch.putalpha(aa_mask)
+            canvas.alpha_composite(patch, (cx1, cy1))
+        else:
+            canvas.paste(rgb, (cx1, cy1, cx2, cy2), aa_mask)
 
     # ------------------------------------------------------------------ #
     # OpenCV & Raw RGBA helpers

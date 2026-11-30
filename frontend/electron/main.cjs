@@ -1,7 +1,7 @@
 const { app, BrowserWindow, ipcMain, dialog } = require("electron");
 const path = require("path");
 const fs = require("fs");
-const { spawn } = require("child_process");
+const { spawn, execFileSync } = require("child_process");
 const http = require("http");
 
 const logDir = app.getPath("userData");
@@ -93,12 +93,25 @@ async function ensureBackend() {
   }
 
   if (exePath) {
-    log(`Spawning backend headless: ${exePath} ${args.join(" ")}`);
+    const dataDir = app.getPath("userData");
+    const modelsDir = isDev
+      ? path.join(projectRoot, "backend", "assets", "models")
+      : path.join(process.resourcesPath || "", "models");
+    log(
+      `Spawning backend headless: ${exePath} ${args.join(" ")} (data=${dataDir}, models=${modelsDir})`
+    );
     backendProcess = spawn(exePath, args, {
       cwd: path.dirname(exePath),
       detached: false,
       stdio: "ignore",
       windowsHide: true,
+      env: {
+        ...process.env,
+        HOST: "127.0.0.1",
+        PORT: String(backendPort),
+        MEDSUB_DATA_DIR: dataDir,
+        MEDSUB_MODELS_DIR: modelsDir,
+      },
     });
 
     backendProcess.on("error", (err) => {
@@ -307,21 +320,36 @@ app.whenReady().then(async () => {
   });
 });
 
-app.on("window-all-closed", () => {
-  if (backendProcess) {
+function killBackendProcess() {
+  if (!backendProcess) return;
+  const proc = backendProcess;
+  backendProcess = null;
+  const pid = proc.pid;
+  if (process.platform === "win32" && typeof pid === "number" && pid > 0) {
     try {
-      backendProcess.kill();
+      execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], {
+        stdio: "ignore",
+        windowsHide: true,
+        timeout: 4000,
+      });
     } catch (e) {}
   }
+  try {
+    proc.kill();
+  } catch (e) {}
+}
+
+app.on("window-all-closed", () => {
+  killBackendProcess();
   if (process.platform !== "darwin") {
     app.quit();
   }
 });
 
+app.on("before-quit", () => {
+  killBackendProcess();
+});
+
 app.on("will-quit", () => {
-  if (backendProcess) {
-    try {
-      backendProcess.kill();
-    } catch (e) {}
-  }
+  killBackendProcess();
 });

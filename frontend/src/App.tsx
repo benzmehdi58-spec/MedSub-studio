@@ -1,6 +1,7 @@
 import { LOGO_URL } from "./logo";
 import {
   Fragment,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -11,6 +12,32 @@ import {
 import { DesktopTitleBar } from "./components/DesktopTitleBar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { NewProjectModal } from "./components/NewProjectModal";
+import { BackgroundStudioPanel } from "./components/BackgroundStudioPanel";
+import { LiveChromaCanvas } from "./components/LiveChromaCanvas";
+import { AppShell } from "./components/layout/AppShell";
+import { SequenceTabBar } from "./components/timeline/SequenceTabBar";
+import { TimelinePanel } from "./components/timeline/TimelinePanel";
+import type { ClipDragMode } from "./components/timeline/ClipItem";
+import { TimeRuler } from "./components/timeline/TimeRuler";
+import { ZoomNavigator } from "./components/timeline/ZoomNavigator";
+import { SnappingOverlay } from "./components/timeline/SnappingOverlay";
+import { TimecodeDisplay } from "./components/timeline/TimecodeDisplay";
+import { WaveformRenderer } from "./components/timeline/WaveformRenderer";
+import { ThumbnailStrip } from "./components/timeline/ThumbnailStrip";
+import { PreviewMonitor } from "./components/preview/PreviewMonitor";
+import { timelineDragController } from "./services/timelineDragController";
+import { editingEngine } from "./services/editingEngine";
+import { registerGlobalNleShortcuts } from "./utils/keyboardShortcuts";
+import { migrateLegacyProject } from "./utils/legacyMigration";
+import {
+  useActiveSequenceId,
+  useSequenceConfig,
+  useSequenceStore,
+} from "./store/sequenceStore";
+import { useNavigationStore } from "./store/navigationStore";
+import { useTimelineStore } from "./store/timelineStore";
+import { useHistoryStore } from "./store/historyStore";
+import type { Sequence, TimelineClip, TimelineTrack } from "./types/sequence";
 import type {
   MedSubProject,
   RecentProjectItem,
@@ -20,16 +47,21 @@ import type {
   EmphasisType,
   MotionGraphicType,
   SfxTriggerType,
+  StudioThemeType,
   VisualCuePlan,
   AISettingsConfig,
+  BackgroundItem,
+  BackgroundClipItem,
+  OverlayClipItem,
+  MusicClipItem,
   BrollClipInfo,
   SequenceTrack,
   TrackKind,
 } from "./types/project";
 
 /** Width (px) of the sticky Premiere-style track header column. */
-/** AI Director & Studio FX panel is hidden while it is still being reworked. */
-const SHOW_AI_DIRECTOR = false;
+/** Unified Studio Compositor & FX panel (MedSub Studio). */
+const SHOW_AI_DIRECTOR = true;
 let TRACK_HEADER_W = 150;
 const TRACK_MIN_H = 24;
 const TRACK_MAX_H = 360;
@@ -37,10 +69,14 @@ const TRACK_KIND_META: Record<
   TrackKind,
   { label: string; icon: string; video: boolean; defaultH: number }
 > = {
-  motion: { label: "Motion FX", icon: "✨", video: true, defaultH: 38 },
-  subtitle: { label: "Subtitles", icon: "T", video: true, defaultH: 48 },
+  speaker: { label: "Video / Subject (V1)", icon: "🎥", video: true, defaultH: 54 },
+  background: { label: "Background Track (V2)", icon: "🏠", video: true, defaultH: 48 },
+  overlay: { label: "Overlay Track (V3)", icon: "🖼️", video: true, defaultH: 42 },
+  motion: { label: "Studio Cards", icon: "✨", video: true, defaultH: 38 },
+  subtitle: { label: "Subtitle Track (S1)", icon: "T", video: true, defaultH: 48 },
   broll: { label: "B-Roll", icon: "🎬", video: true, defaultH: 42 },
-  voice: { label: "Voice", icon: "🎙", video: false, defaultH: 60 },
+  voice: { label: "Audio Track (A1)", icon: "🎙", video: false, defaultH: 60 },
+  music: { label: "Music Track (A2)", icon: "🎵", video: false, defaultH: 46 },
   sfx: { label: "Sound FX", icon: "🔊", video: false, defaultH: 38 },
 };
 const makeTrack = (kind: TrackKind, name?: string): SequenceTrack => ({
@@ -53,19 +89,25 @@ const makeTrack = (kind: TrackKind, name?: string): SequenceTrack => ({
   muted: false,
   solo: false,
 });
-/** Default sequence: video tracks listed bottom-up (V1 first), then audio top-down (A1 first). */
+/** Default sequence: video tracks listed bottom-up (Background V2 & Speaker V1, Overlays V3, Subtitles S1), then audio top-down (Voice A1, Music A2, SFX). */
 const makeDefaultTracks = (): SequenceTrack[] =>
   SHOW_AI_DIRECTOR
     ? [
-        { ...makeTrack("broll"), id: "trk_v_broll" },
-        { ...makeTrack("subtitle"), id: "trk_v_subtitle" },
-        { ...makeTrack("motion"), id: "trk_v_motion" },
-        { ...makeTrack("voice"), id: "trk_a_voice" },
-        { ...makeTrack("sfx"), id: "trk_a_sfx" },
+        { ...makeTrack("background", "Background Track (V2)"), id: "trk_v_background" },
+        { ...makeTrack("speaker", "Video / Subject (V1)"), id: "trk_v_speaker" },
+        { ...makeTrack("broll", "B-Roll"), id: "trk_v_broll" },
+        { ...makeTrack("overlay", "Overlay Track (V3)"), id: "trk_v_overlay" },
+        { ...makeTrack("motion", "Studio Cards"), id: "trk_v_motion" },
+        { ...makeTrack("subtitle", "Subtitle Track (S1)"), id: "trk_v_subtitle" },
+        { ...makeTrack("voice", "Audio Track (A1)"), id: "trk_a_voice" },
+        { ...makeTrack("music", "Music Track (A2)"), id: "trk_a_music" },
+        { ...makeTrack("sfx", "Sound FX"), id: "trk_a_sfx" },
       ]
     : [
-        { ...makeTrack("subtitle"), id: "trk_v_subtitle" },
-        { ...makeTrack("voice"), id: "trk_a_voice" },
+        { ...makeTrack("background", "Background Track (V2)"), id: "trk_v_background" },
+        { ...makeTrack("speaker", "Video / Subject (V1)"), id: "trk_v_speaker" },
+        { ...makeTrack("subtitle", "Subtitle Track (S1)"), id: "trk_v_subtitle" },
+        { ...makeTrack("voice", "Audio Track (A1)"), id: "trk_a_voice" },
       ];
 
 type IconName =
@@ -252,14 +294,91 @@ const defaultAISettings: AISettingsConfig = {
   enableSfx: false,
   enableBroll: false,
   sfxVolumeDb: -12,
+  enableSmartCut: false,
+  enableSpeakerVideo: true,
+  enableChromaKey: false,
+  enableAutoZoom: true,
+  studioTheme: "room_teal_slats",
+  gsPreviewMode: "composite",
+  gsSplitPos: 50,
+  chromaBlend: 0.05,
+  chromaSpill: 0.85,
+  chromaChoke: 18,
+  chromaBlur: 0.6,
+  chromaDenoise: 1.5,
+  foregroundCacheId: null,
+  bgBlur: 8,
+  bgDepthBlur: 0,
+  bgDim: -8,
+  bgBrightness: 0,
+  bgContrast: 0,
+  bgSaturation: 0,
+  bgWarmth: 0,
+  bgTint: 0,
+  bgHighlights: 0,
+  bgShadows: 0,
+  bgVignette: 15,
+  bgColorGrading: "none",
+  bgCinematicLighting: 0,
+  bgFilmGrain: 0,
+  bgScale: 1.0,
+  bgPanX: 0,
+  bgPanY: 0,
+  bgRotation: 0,
+  bgFitMode: "fill",
+  bgFitColor: "#0A0C12",
+  bgCropTop: 0,
+  bgCropBottom: 0,
+  bgCropLeft: 0,
+  bgCropRight: 0,
+  seqWidth: 1080,
+  seqHeight: 1920,
+  seqAspect: "9:16",
+  enableSpeakerShadow: true,
+  sceneMatchEnabled: false,
+  sceneMatchPreset: "natural_cinematic",
+  sceneMatchIntensity: "balanced",
+  fgBrightness: 0,
+  fgContrast: 0,
+  fgExposure: 0,
+  fgSaturation: 0,
+  fgVibrance: 0,
+  fgTemperature: 0,
+  fgTint: 0,
+  fgHighlights: 0,
+  fgShadows: 0,
+  fgSkinPreserve: 80,
+  fgHighlightColor: "#FFFFFF",
+  fgShadowColor: "#000000",
+  fgSplitTone: 0,
+  fgScale: 1.0,
+  fgPosX: 0,
+  fgPosY: 0,
+  fgRotation: 0,
+  fgLightWrap: 0,
+  fgRimLight: 0,
+  fgDepthContrast: 0,
+  fgShadowOpacity: 35,
+  fgShadowBlur: 18,
+  fgShadowAngle: 115,
+  fgShadowDistance: 12,
+  fgAmbientHex: "#247A84",
+  fgAmbientIntensity: 18,
+  fgLightSpill: 0,
+  fgAtmosphere: 0,
+  enableAudioMastering: true,
 };
 
 export interface MotionSuggestionItem {
   type: MotionGraphicType;
   label: string;
   badgeIcon: string;
+  icon: string;
   text: string;
   subtext: string;
+  graphic_text: string;
+  graphic_subtext: string;
+  reason: string;
   sfx: SfxTriggerType;
   recommended?: boolean;
 }
@@ -277,89 +396,97 @@ const getCaptionMotionSuggestions = (cueText: string, cueIdx = 0): MotionSuggest
   const hasClient = /كليون|زبون|كوموند|مبيعات|رسالة|طلب|بيزنس|شركة|ستارتاب/.test(clean);
   const hasCta = /بايو|لينك|رابط|أبوني|تابع|اشترك|bio|link|follow/i.test(clean);
 
-  const items: MotionSuggestionItem[] = [
+  const rawItems = [
     {
-      type: "spotlight",
+      type: "spotlight" as MotionGraphicType,
       label: "Tech / Concept Spotlight",
-      badgeIcon: "🚀",
-      text: `${keyPhrase} 🚀`,
-      subtext: "Concept & Feature Focus",
-      sfx: "pop",
+      badgeIcon: "🎯",
+      text: `${keyPhrase}`,
+      subtext: "CONCEPT FOCUS",
+      sfx: "pop" as SfxTriggerType,
       recommended: Boolean(latinMatch) || (!hasNegative && !hasCta),
     },
     {
-      type: "stat_badge",
+      type: "stat_badge" as MotionGraphicType,
       label: "Metric / Stat Callout",
       badgeIcon: "📈",
-      text: numMatch ? `${numMatch[0]} Impact 📈` : `10x ${keyPhrase} 📈`,
-      subtext: "High-retention metric badge",
-      sfx: "cash",
+      text: numMatch ? `${numMatch[0]} Impact` : `10x ${keyPhrase}`,
+      subtext: "PROVEN METRIC",
+      sfx: "cash" as SfxTriggerType,
       recommended: Boolean(numMatch),
     },
     {
-      type: "mistake_stamp",
+      type: "mistake_stamp" as MotionGraphicType,
       label: "Mistake Warning",
-      badgeIcon: "❌",
-      text: `خطأ: ${words.slice(0, 3).join(" ") || keyPhrase} ❌`,
-      subtext: "Pain-point alert banner",
-      sfx: "error",
+      badgeIcon: "⚠️",
+      text: `خطأ: ${words.slice(0, 3).join(" ") || keyPhrase}`,
+      subtext: "STOP DOING THIS",
+      sfx: "error" as SfxTriggerType,
       recommended: hasNegative,
     },
     {
-      type: "solution_stamp",
+      type: "solution_stamp" as MotionGraphicType,
       label: "Verified Solution",
-      badgeIcon: "✅",
-      text: `الحل: ${keyPhrase} ✅`,
-      subtext: "Green verified solution card",
-      sfx: "pop",
+      badgeIcon: "✓",
+      text: `الحل: ${keyPhrase}`,
+      subtext: "VERIFIED FIX",
+      sfx: "pop" as SfxTriggerType,
       recommended: hasSolution,
     },
     {
-      type: "step_badge",
+      type: "step_badge" as MotionGraphicType,
       label: "Step / Checklist",
-      badgeIcon: "🔢",
-      text: `الخطوة 0${(cueIdx % 5) + 1}: ${keyPhrase} ⚡`,
-      subtext: "Numbered framework step",
-      sfx: "click",
+      badgeIcon: "01",
+      text: `الخطوة 0${(cueIdx % 5) + 1}: ${keyPhrase}`,
+      subtext: "FRAMEWORK STEP",
+      sfx: "click" as SfxTriggerType,
       recommended: hasStep,
     },
     {
-      type: "notification_toast",
+      type: "notification_toast" as MotionGraphicType,
       label: "Client / Order Toast",
       badgeIcon: "🔔",
-      text: `🔔 ${keyPhrase} — New Update`,
-      subtext: "iOS / Stripe notification banner",
-      sfx: "cash",
+      text: `${keyPhrase} — New Update`,
+      subtext: "STUDIO ALERT",
+      sfx: "cash" as SfxTriggerType,
       recommended: hasClient,
     },
     {
-      type: "neon_tape",
-      label: "Neon Hook Tape",
+      type: "neon_tape" as MotionGraphicType,
+      label: "Brutalist Hook Tape",
       badgeIcon: "⚡",
-      text: `⚡ ${words.slice(0, 3).join(" ") || keyPhrase}`,
-      subtext: "High-contrast headline strip",
-      sfx: "whoosh",
+      text: `${words.slice(0, 3).join(" ") || keyPhrase}`,
+      subtext: "HIGH-RETENTION HOOK",
+      sfx: "whoosh" as SfxTriggerType,
       recommended: cueIdx === 0,
     },
     {
-      type: "cta_bio",
+      type: "cta_bio" as MotionGraphicType,
       label: "Link in Bio CTA",
-      badgeIcon: "🔗",
-      text: "اللينك راه في البايو 🔗",
-      subtext: "Animated pointer click CTA",
-      sfx: "click",
+      badgeIcon: "↓",
+      text: "اللينك راه في البايو",
+      subtext: "ACTION STEP",
+      sfx: "click" as SfxTriggerType,
       recommended: hasCta,
     },
     {
-      type: "cta_follow",
+      type: "cta_follow" as MotionGraphicType,
       label: "Follow / Subscribe CTA",
-      badgeIcon: "➕",
-      text: "دير أبوني للمزيد 🚀",
-      subtext: "Social growth callout",
-      sfx: "pop",
+      badgeIcon: "+",
+      text: "دير أبوني للمزيد",
+      subtext: "FOLLOW FOR MORE",
+      sfx: "pop" as SfxTriggerType,
       recommended: hasCta,
     },
   ];
+
+  const items: MotionSuggestionItem[] = rawItems.map((it) => ({
+    ...it,
+    icon: it.badgeIcon,
+    graphic_text: it.text,
+    graphic_subtext: it.subtext,
+    reason: it.subtext,
+  }));
 
   return items.sort((a, b) => Number(Boolean(b.recommended)) - Number(Boolean(a.recommended)));
 };
@@ -449,6 +576,9 @@ const BACKEND_FONT_MAP: Record<string, string> = {
   Tajawal: "Tajawal-Bold",
   Almarai: "Almarai-ExtraBold",
   Changa: "Changa-Bold",
+  "Thmanyah-Bold": "Thmanyah-Bold",
+  "DINNextLTArabic-Bold": "DINNextLTArabic-Bold",
+  "LyonArabic-Bold": "LyonArabic-Bold",
 };
 const formatSrtTimestamp = (seconds: number) => {
   const clamped = Math.max(0, seconds);
@@ -635,7 +765,14 @@ const rechunkCuesByLayout = (
     };
   });
 };
-type Snapshot = { style: Style; cues: Cue[] };
+type Snapshot = {
+  style: Style;
+  cues: Cue[];
+  bgClips?: BackgroundClipItem[];
+  overlayClips?: OverlayClipItem[];
+  musicClips?: MusicClipItem[];
+  aiSettings?: AISettingsConfig;
+};
 function parseSrt(text: string): Cue[] {
   const seconds = (v: string) => {
     const [h, m, s] = v.replace(",", ".").split(":").map(Number);
@@ -745,6 +882,10 @@ export default function App() {
   const [playing, setPlaying] = useState(false);
   const [muted, setMuted] = useState(false);
   const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [speakerSourcePath, setSpeakerSourcePath] = useState<string | null>(null);
+  const aiMatteControllersRef = useRef<
+    Map<string, { abort: AbortController; jobId?: string }>
+  >(new Map());
   const [audioUrl, setAudioUrl] = useState("");
   const [audioDuration, setAudioDuration] = useState(0);
   const [voiceClipRange, setVoiceClipRange] = useState<{ start: number; end: number }>({
@@ -774,6 +915,13 @@ export default function App() {
   const [history, setHistory] = useState<Snapshot[]>([]);
   const [future, setFuture] = useState<Snapshot[]>([]);
   const [shuttleRate, setShuttleRate] = useState(1);
+  const currentTimeRef = useRef<number>(time);
+  const playingRef = useRef<boolean>(playing);
+  playingRef.current = playing;
+  const durationRef = useRef<number>(10);
+  const shuttleRateRef = useRef<number>(shuttleRate);
+  shuttleRateRef.current = shuttleRate;
+  const lastUiTimeSyncMsRef = useRef<number>(0);
   const [inPoint, setInPoint] = useState<number | null>(null);
   const [outPoint, setOutPoint] = useState<number | null>(null);
   const [loopEnabled, setLoopEnabled] = useState(false);
@@ -830,11 +978,87 @@ export default function App() {
   const [leftPanelWidth, setLeftPanelWidth] = useState<number>(300);
   const [rightPanelWidth, setRightPanelWidth] = useState<number>(340);
   // Phase 2 & Phase 3 AI Studio state
+  const activeSequenceId = useActiveSequenceId();
+  const activeSeqConfig = useSequenceConfig();
   const [aiSettings, setAiSettings] = useState<AISettingsConfig>(defaultAISettings);
+  const activeSeqWidth = Math.max(
+    16,
+    activeSeqConfig?.width || aiSettings.seqWidth || 1080,
+  );
+  const activeSeqHeight = Math.max(
+    16,
+    activeSeqConfig?.height || aiSettings.seqHeight || 1920,
+  );
+  const activeSeqAspectRatio = activeSeqWidth / activeSeqHeight;
+  const activeSeqCssAspect = `${activeSeqWidth} / ${activeSeqHeight}`;
+  const activeSeqAspectLabel =
+    (activeSeqConfig?.aspectRatio && activeSeqConfig.aspectRatio !== "custom"
+      ? activeSeqConfig.aspectRatio
+      : aiSettings.seqAspect) ||
+    (Math.abs(activeSeqAspectRatio - 16 / 9) < 0.04
+      ? "16:9"
+      : Math.abs(activeSeqAspectRatio - 1) < 0.04
+        ? "1:1"
+        : Math.abs(activeSeqAspectRatio - 9 / 16) < 0.04
+          ? "9:16"
+          : `${activeSeqWidth}:${activeSeqHeight}`);
+  const activeSeqOrientation =
+    activeSeqWidth > activeSeqHeight
+      ? "LANDSCAPE"
+      : activeSeqWidth === activeSeqHeight
+        ? "SQUARE"
+        : "PORTRAIT";
+  const activeSeqFps = Math.max(1, activeSeqConfig?.fps || aiSettings.fps || 30);
+  const activeSeqFpsRef = useRef<number>(activeSeqFps);
+  activeSeqFpsRef.current = activeSeqFps;
   const [transcribing, setTranscribing] = useState(false);
   const [translating, setTranslating] = useState(false);
   const [fetchingBroll, setFetchingBroll] = useState(false);
+  const [cuttingSilence, setCuttingSilence] = useState(false);
+  const [silenceNoiseDb, setSilenceNoiseDb] = useState<number>(-35);
+  const [minSilenceSec, setMinSilenceSec] = useState<number>(0.35);
+  const [cutDownloadUrl, setCutDownloadUrl] = useState<string>("");
+  const [removingGreenScreen, setRemovingGreenScreen] = useState(false);
+  const [extractingAlphaOnly, setExtractingAlphaOnly] = useState(false);
+  const [transparentDownloadUrl, setTransparentDownloadUrl] = useState<string>("");
+  const [chromaKeyColor, setChromaKeyColor] = useState<string>("auto");
+  const [chromaSimilarity, setChromaSimilarity] = useState<number>(0.16);
+  const [keyedDownloadUrl, setKeyedDownloadUrl] = useState<string>("");
+  const [previewPan, setPreviewPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [isPanningPreview, setIsPanningPreview] = useState(false);
+  const canvasAreaRef = useRef<HTMLDivElement>(null);
   const [brollZipUrl, setBrollZipUrl] = useState("");
+  const [backgrounds, setBackgrounds] = useState<BackgroundItem[]>([]);
+  const [bgClips, setBgClips] = useState<BackgroundClipItem[]>([]);
+  const [overlayClips, setOverlayClips] = useState<OverlayClipItem[]>([]);
+  const [musicClips, setMusicClips] = useState<MusicClipItem[]>([]);
+  const [selectedBgClipId, setSelectedBgClipId] = useState<string | null>(null);
+  const [selectedOverlayClipId, setSelectedOverlayClipId] = useState<string | null>(null);
+  const [selectedMusicClipId, setSelectedMusicClipId] = useState<string | null>(null);
+  const [voiceVolume, setVoiceVolume] = useState<number>(1.0);
+  const [clipboardClip, setClipboardClip] = useState<
+    | { kind: "subtitle"; data: Cue }
+    | { kind: "background"; data: BackgroundClipItem }
+    | { kind: "overlay"; data: OverlayClipItem }
+    | { kind: "music"; data: MusicClipItem }
+    | null
+  >(null);
+  const overlayAssetInputRef = useRef<HTMLInputElement>(null);
+  const musicAssetInputRef = useRef<HTMLInputElement>(null);
+  const musicAudioRef = useRef<HTMLAudioElement>(null);
+  const [bypassComposite, setBypassComposite] = useState(false);
+  const [workspaceTab, setWorkspaceTab] = useState<
+    "edit" | "room_key" | "captions" | "fx_cards" | "export"
+  >("edit");
+  const [waveformPeaks, setWaveformPeaks] = useState<number[]>([]);
+  const [videoThumbnails, setVideoThumbnails] = useState<string[]>([]);
+  const [detectedSilences, setDetectedSilences] = useState<
+    { start: number; end: number; duration?: number }[]
+  >([]);
+  const isVideoSource = Boolean(
+    audioFile && /\.(mp4|mov|mkv|webm)$/i.test(audioFile.name),
+  );
+  const speakerVideoRef = useRef<HTMLVideoElement>(null);
   const [lastJobDownloads, setLastJobDownloads] = useState<{
     videoUrl?: string;
     sfxUrl?: string;
@@ -905,14 +1129,1039 @@ export default function App() {
     });
   };
 
+  const presetDimensions = (preset?: AspectRatio | string) => {
+    if (preset === "16:9") return { seqWidth: 1920, seqHeight: 1080, seqAspect: "16:9" };
+    if (preset === "1:1") return { seqWidth: 1080, seqHeight: 1080, seqAspect: "1:1" };
+    return { seqWidth: 1080, seqHeight: 1920, seqAspect: "9:16" };
+  };
+
+  const syncedSeqIdRef = useRef<string>(useSequenceStore.getState().activeSequenceId);
+  const syncingFromStoreRef = useRef(false);
+  const syncingToStoreRef = useRef(false);
+  const lastAudioUrlSyncedRef = useRef<string>("");
+  const initializedMediaKeyRef = useRef<string>("");
+
+  const resolveCanonicalTrackId = (
+    liveTracks: TimelineTrack[],
+    kind: TrackKind,
+    requestedId?: string,
+  ): string => {
+    if (requestedId && liveTracks.some((t) => t.id === requestedId)) {
+      return requestedId;
+    }
+    const byKind = liveTracks.find((t) => t.kind === kind);
+    if (byKind) return byKind.id;
+    switch (kind) {
+      case "speaker":
+        return "v1";
+      case "background":
+        return "v2";
+      case "overlay":
+        return "v3";
+      case "subtitle":
+        return "s1";
+      case "voice":
+        return "a1";
+      case "music":
+        return "a2";
+      default:
+        return "v1";
+    }
+  };
+
+  const projectTimelineClipsToApp = (
+    seqTracks: TimelineTrack[],
+    seqClips: TimelineClip[],
+    seqFps: number,
+  ) => {
+    const trackKindMap = new Map<string, TrackKind>();
+    for (const tr of seqTracks) trackKindMap.set(tr.id, tr.kind);
+
+    const projectedCues: Cue[] = seqClips
+      .filter(
+        (c) =>
+          c.mediaType === "subtitle" || trackKindMap.get(c.trackId) === "subtitle",
+      )
+      .sort((a, b) => a.startFrame - b.startFrame)
+      .map((c) => {
+        const nextStart = Number((c.startFrame / seqFps).toFixed(3));
+        const nextEnd = Number(Math.max(nextStart + 0.04, c.endFrame / seqFps).toFixed(3));
+        const baseCue = (c.cueData || {}) as Partial<Cue>;
+        const rawStart =
+          typeof baseCue.start === "number" ? baseCue.start : nextStart;
+        const rawEnd = typeof baseCue.end === "number" ? baseCue.end : nextEnd;
+        const preserveSubframe =
+          Math.abs(rawStart - nextStart) < 0.65 / seqFps &&
+          Math.abs(rawEnd - nextEnd) < 0.65 / seqFps;
+        const finalStart = preserveSubframe ? rawStart : nextStart;
+        const finalEnd = preserveSubframe ? rawEnd : nextEnd;
+        const delta = finalStart - rawStart;
+        const words = Array.isArray(baseCue.words)
+          ? baseCue.words.map((w) => {
+              if (preserveSubframe) return { ...w };
+              const ws = Math.max(
+                finalStart,
+                Math.min(finalEnd, Number((w.start + delta).toFixed(3))),
+              );
+              const we = Math.max(
+                ws,
+                Math.min(finalEnd, Number((w.end + delta).toFixed(3))),
+              );
+              return { ...w, start: ws, end: we };
+            })
+          : undefined;
+        return {
+          ...baseCue,
+          text: baseCue.text ?? c.name ?? "",
+          start: finalStart,
+          end: finalEnd,
+          track_id: c.trackId,
+          words,
+        };
+      });
+
+    const projectedBgClips: BackgroundClipItem[] = seqClips
+      .filter((c) => trackKindMap.get(c.trackId) === "background")
+      .map((c) => ({
+        id: c.id,
+        track_id: c.trackId,
+        theme_id: c.themeId || "",
+        label: c.name,
+        preview_url: c.assetUrl,
+        media_type: c.mediaType === "video" ? "video" : "image",
+        start: Number((c.startFrame / seqFps).toFixed(3)),
+        end: Number((c.endFrame / seqFps).toFixed(3)),
+        fit_mode: c.transform?.fitMode,
+        scale: c.transform?.scale,
+        pan_x: c.transform?.panX,
+        pan_y: c.transform?.panY,
+        rotation: c.transform?.rotation,
+        opacity: c.transform?.opacity,
+        cropTop: c.transform?.cropTop,
+        cropBottom: c.transform?.cropBottom,
+        cropLeft: c.transform?.cropLeft,
+        cropRight: c.transform?.cropRight,
+        blur:
+          typeof c.visualAdjustments?.blur === "number"
+            ? c.visualAdjustments.blur
+            : undefined,
+        brightness:
+          typeof c.visualAdjustments?.brightness === "number"
+            ? c.visualAdjustments.brightness
+            : undefined,
+        contrast:
+          typeof c.visualAdjustments?.contrast === "number"
+            ? c.visualAdjustments.contrast
+            : undefined,
+        dim:
+          typeof c.visualAdjustments?.dim === "number"
+            ? c.visualAdjustments.dim
+            : undefined,
+      }));
+
+    const projectedOverlayClips: OverlayClipItem[] = seqClips
+      .filter((c) => trackKindMap.get(c.trackId) === "overlay")
+      .map((c) => ({
+        id: c.id,
+        track_id: c.trackId,
+        asset_key: c.assetKey,
+        asset_path: c.assetPath,
+        asset_url: c.assetUrl,
+        preview_url: c.assetUrl,
+        label: c.name,
+        start: Number((c.startFrame / seqFps).toFixed(3)),
+        end: Number((c.endFrame / seqFps).toFixed(3)),
+        x: c.transform?.x ?? 50,
+        y: c.transform?.y ?? 50,
+        scale: c.transform?.scale ?? 1,
+        opacity: c.transform?.opacity ?? 1,
+      }));
+
+    const projectedMusicClips: MusicClipItem[] = seqClips
+      .filter((c) => trackKindMap.get(c.trackId) === "music")
+      .map((c) => ({
+        id: c.id,
+        track_id: c.trackId,
+        asset_key: c.assetKey,
+        asset_path: c.assetPath,
+        audio_url: c.assetUrl,
+        label: c.name,
+        start: Number((c.startFrame / seqFps).toFixed(3)),
+        end: Number((c.endFrame / seqFps).toFixed(3)),
+        in_point: c.sourceIn,
+        volume: c.audioGain ?? 1,
+        fade_in: Number(((c.fadeInFrames ?? 0) / seqFps).toFixed(3)),
+        fade_out: Number(((c.fadeOutFrames ?? 0) / seqFps).toFixed(3)),
+        muted: !c.enabled,
+      }));
+
+    const projectedTracks: SequenceTrack[] = seqTracks.map((t) => ({
+      id: t.id,
+      kind: t.kind,
+      name: t.name,
+      height: t.height,
+      locked: t.locked,
+      hidden: t.hidden,
+      muted: t.muted,
+      solo: t.solo,
+    }));
+
+    return {
+      projectedCues,
+      projectedBgClips,
+      projectedOverlayClips,
+      projectedMusicClips,
+      projectedTracks,
+    };
+  };
+
+  const applySequenceToAppState = (seq: Sequence) => {
+    syncingFromStoreRef.current = true;
+    const seqState = useSequenceStore.getState();
+    const tl = useTimelineStore.getState();
+    const nav = useNavigationStore.getState();
+    const isHydrated = seqState.hydratedSequenceId === seq.id;
+    const liveTracks = isHydrated && tl.tracks.length ? tl.tracks : seq.tracks;
+    const liveClips = isHydrated ? tl.clips : seq.clips;
+    const seqFps = Math.max(1, seq.config.fps || 30);
+
+    const {
+      projectedCues,
+      projectedBgClips,
+      projectedOverlayClips,
+      projectedMusicClips,
+      projectedTracks,
+    } = projectTimelineClipsToApp(liveTracks, liveClips, seqFps);
+
+    setAiSettings((prev) => ({
+      ...prev,
+      seqWidth: seq.config.width,
+      seqHeight: seq.config.height,
+      seqAspect:
+        seq.config.aspectRatio === "custom"
+          ? `${seq.config.width}:${seq.config.height}`
+          : seq.config.aspectRatio,
+      fps: seqFps,
+    }));
+    setTracks(projectedTracks);
+    setVoiceTrackId(projectedTracks.find((t) => t.kind === "voice")?.id || "a1");
+    setSelectedTrackLayer(
+      projectedTracks.find((t) => t.kind === "subtitle")?.id || "s1",
+    );
+    setCues(projectedCues);
+    setBgClips(projectedBgClips);
+    setOverlayClips(projectedOverlayClips);
+    setMusicClips(projectedMusicClips);
+
+    const nextTime = nav.playheadFrame / seqFps;
+    currentTimeRef.current = nextTime;
+    setTime(nextTime);
+    if (audioRef.current) {
+      try {
+        audioRef.current.currentTime = nextTime;
+      } catch {}
+    }
+    if (speakerVideoRef.current) {
+      try {
+        speakerVideoRef.current.currentTime = nextTime;
+      } catch {}
+    }
+    setTimelineZoom(nav.timelineZoom);
+    setSnapEnabled(nav.snapEnabled);
+    setInPoint(nav.inMarkFrame !== null ? nav.inMarkFrame / seqFps : null);
+    setOutPoint(nav.outMarkFrame !== null ? nav.outMarkFrame / seqFps : null);
+    syncedSeqIdRef.current = seq.id;
+    queueMicrotask(() => {
+      syncingFromStoreRef.current = false;
+    });
+  };
+
+  useEffect(() => {
+    if (activeSequenceId === syncedSeqIdRef.current) return;
+    const seq = useSequenceStore
+      .getState()
+      .sequences.find((s) => s.id === activeSequenceId);
+    if (seq) {
+      applySequenceToAppState(seq);
+    }
+  }, [activeSequenceId]);
+
+  useEffect(() => {
+    if (playingRef.current) return;
+    const targetFrame = Math.round(Math.max(0, time) * activeSeqFps);
+    const nav = useNavigationStore.getState();
+    if (nav.playheadFrame !== targetFrame) {
+      nav.setPlayheadFrame(targetFrame);
+    }
+  }, [time, activeSeqFps]);
+
+  useEffect(() => {
+    let prevPlayhead = useNavigationStore.getState().playheadFrame;
+    let prevZoom = useNavigationStore.getState().timelineZoom;
+    let prevSnap = useNavigationStore.getState().snapEnabled;
+    let prevIn = useNavigationStore.getState().inMarkFrame;
+    let prevOut = useNavigationStore.getState().outMarkFrame;
+
+    return useNavigationStore.subscribe((nav) => {
+      const seqState = useSequenceStore.getState();
+      const seq = seqState.sequences.find((s) => s.id === seqState.activeSequenceId);
+      const fps = Math.max(1, seq?.config.fps || 30);
+
+      if (nav.playheadFrame !== prevPlayhead) {
+        prevPlayhead = nav.playheadFrame;
+        const nextTime = nav.playheadFrame / fps;
+        const driftFromRef = Math.abs(currentTimeRef.current - nextTime);
+        if (playingRef.current && driftFromRef < Math.max(0.05, 1.5 / fps)) {
+          return;
+        }
+        currentTimeRef.current = nextTime;
+        setTime((curr) => {
+          if (Math.round(curr * fps) === nav.playheadFrame) return curr;
+          const activeFrame = nav.playheadFrame;
+          const spkClip = tlClipForKind("speaker", activeFrame);
+          const vceClip = tlClipForKind("voice", activeFrame);
+          if (audioRef.current) {
+            try {
+              const targetAud = vceClip
+                ? Math.max(0, nextTime - (vceClip.startFrame / fps - vceClip.sourceIn))
+                : nextTime;
+              audioRef.current.currentTime = targetAud;
+            } catch {}
+          }
+          if (speakerVideoRef.current) {
+            try {
+              const targetVid = spkClip
+                ? Math.max(0, nextTime - (spkClip.startFrame / fps - spkClip.sourceIn))
+                : nextTime;
+              speakerVideoRef.current.currentTime = targetVid;
+            } catch {}
+          }
+          return nextTime;
+        });
+      }
+      if (nav.timelineZoom !== prevZoom) {
+        prevZoom = nav.timelineZoom;
+        setTimelineZoom(nav.timelineZoom);
+      }
+      if (nav.snapEnabled !== prevSnap) {
+        prevSnap = nav.snapEnabled;
+        setSnapEnabled(nav.snapEnabled);
+      }
+      if (nav.inMarkFrame !== prevIn) {
+        prevIn = nav.inMarkFrame;
+        setInPoint(nav.inMarkFrame !== null ? nav.inMarkFrame / fps : null);
+      }
+      if (nav.outMarkFrame !== prevOut) {
+        prevOut = nav.outMarkFrame;
+        setOutPoint(nav.outMarkFrame !== null ? nav.outMarkFrame / fps : null);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    return useTimelineStore.subscribe((tlState, prevTlState) => {
+      if (syncingToStoreRef.current || syncingFromStoreRef.current) return;
+      if (
+        tlState.tracks === prevTlState.tracks &&
+        tlState.clips === prevTlState.clips
+      ) {
+        return;
+      }
+      const seqState = useSequenceStore.getState();
+      const seq = seqState.sequences.find(
+        (s) => s.id === seqState.activeSequenceId,
+      );
+      if (seqState.hydratedSequenceId !== seqState.activeSequenceId) return;
+      const fps = Math.max(1, seq?.config.fps || 30);
+
+      syncingFromStoreRef.current = true;
+      const {
+        projectedCues,
+        projectedBgClips,
+        projectedOverlayClips,
+        projectedMusicClips,
+        projectedTracks,
+      } = projectTimelineClipsToApp(tlState.tracks, tlState.clips, fps);
+
+      if (tlState.tracks !== prevTlState.tracks) {
+        setTracks(projectedTracks);
+      }
+      if (tlState.clips !== prevTlState.clips) {
+        setCues(projectedCues);
+        setBgClips(projectedBgClips);
+        setOverlayClips(projectedOverlayClips);
+        setMusicClips(projectedMusicClips);
+      }
+      queueMicrotask(() => {
+        syncingFromStoreRef.current = false;
+      });
+    });
+  }, []);
+
+  useEffect(() => {
+    const nav = useNavigationStore.getState();
+    if (nav.snapEnabled !== snapEnabled) {
+      nav.setSnapEnabled(snapEnabled);
+    }
+    if (nav.timelineZoom !== timelineZoom) {
+      nav.setZoom(timelineZoom);
+    }
+  }, [snapEnabled, timelineZoom]);
+
+  useEffect(() => {
+    if (
+      currentView !== "editor" ||
+      syncingFromStoreRef.current ||
+      syncedSeqIdRef.current !== activeSequenceId
+    ) {
+      return;
+    }
+
+    const tl = useTimelineStore.getState();
+    const seqState = useSequenceStore.getState();
+    if (seqState.hydratedSequenceId !== activeSequenceId) return;
+
+    const liveTracks = tl.tracks;
+    const isNewAudioUrl =
+      Boolean(audioUrl) && audioUrl !== lastAudioUrlSyncedRef.current;
+
+    const existingTrackMap = new Map(liveTracks.map((t) => [t.id, t]));
+    const nextTracks: TimelineTrack[] =
+      tracks.length > 0
+        ? tracks.map((t, idx) => {
+            const existing = existingTrackMap.get(t.id);
+            return {
+              id: t.id,
+              type:
+                t.kind === "subtitle"
+                  ? "subtitle"
+                  : t.kind === "voice" || t.kind === "music" || t.kind === "sfx"
+                    ? "audio"
+                    : "video",
+              kind: t.kind,
+              name: t.name,
+              index: idx,
+              height: t.height,
+              locked: t.locked,
+              hidden: t.hidden,
+              muted: t.muted,
+              solo: t.solo,
+              syncLock: existing?.syncLock ?? true,
+              targeted:
+                existing?.targeted ??
+                (t.kind === "speaker" || t.kind === "subtitle" || t.kind === "voice"),
+            };
+          })
+        : liveTracks;
+
+    const effectiveTracks = nextTracks.length > 0 ? nextTracks : liveTracks;
+    const trackKindById = new Map(effectiveTracks.map((t) => [t.id, t.kind]));
+    const existingById = new Map(tl.clips.map((c) => [c.id, c]));
+
+    const nextClips: TimelineClip[] = [];
+
+    // Preserve extra non-App-projected clips (e.g. nested sequences, graphics)
+    for (const c of tl.clips) {
+      const k = trackKindById.get(c.trackId);
+      const isAppManaged =
+        c.mediaType === "subtitle" ||
+        k === "subtitle" ||
+        k === "background" ||
+        k === "overlay" ||
+        k === "music" ||
+        k === "speaker" ||
+        k === "voice";
+      if (!isAppManaged) {
+        nextClips.push(c);
+      }
+    }
+
+    // 1. Speaker Video (v1) & Voice Audio (a1)
+    const localContentDur = Math.max(...cues.map((c) => c.end), audioDuration, 1);
+    const localDuration =
+      dragLockDuration ??
+      Math.max(
+        localContentDur + (audioDuration > 0 ? 1.5 : 5),
+        customSeqDuration,
+        10,
+      );
+    const anySoloAudio = effectiveTracks.some((t) => t.type === "audio" && t.solo);
+    const voiceTrackObj =
+      effectiveTracks.find((t) => t.id === voiceTrackId) ||
+      effectiveTracks.find((t) => t.kind === "voice");
+    const localVoiceAudible =
+      Boolean(voiceTrackObj) &&
+      !voiceTrackObj!.muted &&
+      (!anySoloAudio || voiceTrackObj!.solo);
+    const fallbackDur = Math.max(
+      1,
+      voiceClipRange.end > voiceClipRange.start
+        ? voiceClipRange.end
+        : audioDuration || localContentDur,
+    );
+    const existingSpeakerClips = tl.clips.filter(
+      (c) => trackKindById.get(c.trackId) === "speaker",
+    );
+    const existingVoiceClips = tl.clips.filter(
+      (c) => trackKindById.get(c.trackId) === "voice",
+    );
+    const currentMediaKey = audioUrl ? `${activeSequenceId}::${audioUrl}` : "";
+    const needsMediaInit =
+      Boolean(audioUrl) &&
+      (isNewAudioUrl ||
+        (initializedMediaKeyRef.current !== currentMediaKey &&
+          existingSpeakerClips.length === 0 &&
+          existingVoiceClips.length === 0));
+
+    if (isVideoSource && audioUrl) {
+      if (existingSpeakerClips.length > 0 && !isNewAudioUrl) {
+        for (const sc of existingSpeakerClips) {
+          nextClips.push({
+            ...sc,
+            assetUrl: audioUrl,
+            assetPath: sc.assetPath || speakerSourcePath || undefined,
+            enabled:
+              aiSettings.enableSpeakerVideo === false ? false : sc.enabled,
+            totalDurationSeconds: Math.max(
+              sc.totalDurationSeconds || 0,
+              audioDuration || fallbackDur,
+            ),
+          });
+        }
+      } else if (needsMediaInit) {
+        const startSec = Math.max(0, voiceClipRange.start || 0);
+        const endSec = Math.max(startSec + 0.1, fallbackDur);
+        const startFrame = Math.round(startSec * activeSeqFps);
+        const endFrame = Math.max(startFrame + 1, Math.round(endSec * activeSeqFps));
+        const speakerServerAssetPath =
+          speakerSourcePath ||
+          (audioFile as (File & { path?: string }) | null)?.path ||
+          (audioUrl && !/^(blob:|data:)/i.test(audioUrl) ? audioFile?.name : undefined);
+        nextClips.push({
+          id: existingSpeakerClips[0]?.id || "clip_speaker_main",
+          trackId: resolveCanonicalTrackId(effectiveTracks, "speaker"),
+          name: audioFile?.name || "Speaker Video",
+          startFrame,
+          endFrame,
+          sourceIn: 0,
+          sourceOut: endSec - startSec,
+          totalDurationSeconds: audioDuration || endSec,
+          enabled: aiSettings.enableSpeakerVideo !== false,
+          linkGroupId: "link_speaker_voice_0",
+          mediaType: "video",
+          assetUrl: audioUrl,
+          assetPath: speakerServerAssetPath,
+        });
+      }
+    } else {
+      for (const sc of existingSpeakerClips) {
+        nextClips.push(sc);
+      }
+    }
+
+    if (audioUrl) {
+      if (existingVoiceClips.length > 0 && !isNewAudioUrl) {
+        for (const vc of existingVoiceClips) {
+          nextClips.push({
+            ...vc,
+            assetUrl: audioUrl,
+            assetPath: vc.assetPath || speakerSourcePath || undefined,
+            audioGain: voiceVolume,
+            enabled: localVoiceAudible,
+            totalDurationSeconds: Math.max(
+              vc.totalDurationSeconds || 0,
+              audioDuration || fallbackDur,
+            ),
+          });
+        }
+      } else if (needsMediaInit) {
+        const startSec = Math.max(0, voiceClipRange.start || 0);
+        const endSec = Math.max(startSec + 0.1, fallbackDur);
+        const startFrame = Math.round(startSec * activeSeqFps);
+        const endFrame = Math.max(startFrame + 1, Math.round(endSec * activeSeqFps));
+        const voiceServerAssetPath =
+          speakerSourcePath ||
+          (audioFile as (File & { path?: string }) | null)?.path ||
+          (audioUrl && !/^(blob:|data:)/i.test(audioUrl) ? audioFile?.name : undefined);
+        nextClips.push({
+          id: existingVoiceClips[0]?.id || "clip_voice_main",
+          trackId: resolveCanonicalTrackId(effectiveTracks, "voice"),
+          name: audioFile?.name ? `${audioFile.name} (Voice)` : "Voice Audio",
+          startFrame,
+          endFrame,
+          sourceIn: 0,
+          sourceOut: endSec - startSec,
+          totalDurationSeconds: audioDuration || endSec,
+          enabled: localVoiceAudible,
+          linkGroupId: isVideoSource ? "link_speaker_voice_0" : undefined,
+          mediaType: "audio",
+          audioGain: voiceVolume,
+          fadeInFrames: 0,
+          fadeOutFrames: 0,
+          assetUrl: audioUrl,
+          assetPath: voiceServerAssetPath,
+        });
+      }
+    } else {
+      for (const vc of existingVoiceClips) {
+        nextClips.push(vc);
+      }
+    }
+
+    // 2. Background clips
+    for (const bg of bgClips) {
+      const startFrame = Math.max(0, Math.round(bg.start * activeSeqFps));
+      const endFrame = Math.max(startFrame + 1, Math.round(bg.end * activeSeqFps));
+      const prev = existingById.get(bg.id);
+      const matchedCatalogBg = backgrounds.find((b) => b.id === bg.theme_id);
+      const catalogVideoUrl = matchedCatalogBg?.video_url
+        ? matchedCatalogBg.video_url.startsWith("http")
+          ? matchedCatalogBg.video_url
+          : `${API_BASE}${matchedCatalogBg.video_url}`
+        : undefined;
+      const catalogPreviewUrl = matchedCatalogBg?.preview_url
+        ? matchedCatalogBg.preview_url.startsWith("http")
+          ? matchedCatalogBg.preview_url
+          : `${API_BASE}${matchedCatalogBg.preview_url}`
+        : undefined;
+      const rawBgUrl =
+        bg.preview_url || resolveBackgroundPreviewUrl(bg.theme_id) || prev?.assetUrl;
+      const isCatalogVideo =
+        matchedCatalogBg?.media_type === "video" || Boolean(catalogVideoUrl);
+      const isUrlVideo = Boolean(
+        rawBgUrl && /\.(mp4|mov|mkv|webm)(\?|$)/i.test(rawBgUrl),
+      );
+      const isUrlImage = Boolean(
+        rawBgUrl &&
+          (/\.(jpg|jpeg|png|webp|gif|bmp)(\?|$)/i.test(rawBgUrl) ||
+            rawBgUrl.includes("/api/backgrounds/procedural/")),
+      );
+      const resolvedBgMediaType: "image" | "video" = isCatalogVideo
+        ? "video"
+        : isUrlVideo
+          ? "video"
+          : isUrlImage || matchedCatalogBg?.media_type === "image"
+            ? "image"
+            : bg.media_type === "video"
+              ? "video"
+              : "image";
+      const resolvedBgUrl =
+        resolvedBgMediaType === "video" && catalogVideoUrl
+          ? catalogVideoUrl
+          : catalogPreviewUrl && !bg.preview_url
+            ? catalogPreviewUrl
+            : rawBgUrl;
+      const fitMode =
+        bg.fit_mode === "cover"
+          ? "fill"
+          : bg.fit_mode === "contain"
+            ? "fit"
+            : bg.fit_mode || "fill";
+      nextClips.push({
+        ...(prev || {}),
+        id: bg.id,
+        trackId: resolveCanonicalTrackId(effectiveTracks, "background", bg.track_id),
+        name: bg.label || bg.theme_id || "Background",
+        startFrame,
+        endFrame,
+        sourceIn: prev?.sourceIn ?? 0,
+        sourceOut: prev?.sourceOut ?? Math.max(0.04, bg.end - bg.start),
+        totalDurationSeconds: prev?.totalDurationSeconds ?? Math.max(0.04, bg.end - bg.start),
+        enabled: prev?.enabled ?? true,
+        mediaType: resolvedBgMediaType,
+        themeId: bg.theme_id,
+        assetUrl: resolvedBgUrl,
+        transform: {
+          ...(prev?.transform || {}),
+          x: prev?.transform?.x ?? 50,
+          y: prev?.transform?.y ?? 50,
+          scale: bg.scale ?? prev?.transform?.scale ?? 1,
+          panX: bg.pan_x ?? prev?.transform?.panX ?? 0,
+          panY: bg.pan_y ?? prev?.transform?.panY ?? 0,
+          rotation: bg.rotation ?? prev?.transform?.rotation ?? 0,
+          opacity: bg.opacity ?? prev?.transform?.opacity ?? 1,
+          fitMode,
+          cropTop: bg.cropTop ?? bg.crop_top ?? prev?.transform?.cropTop ?? 0,
+          cropBottom: bg.cropBottom ?? bg.crop_bottom ?? prev?.transform?.cropBottom ?? 0,
+          cropLeft: bg.cropLeft ?? bg.crop_left ?? prev?.transform?.cropLeft ?? 0,
+          cropRight: bg.cropRight ?? bg.crop_right ?? prev?.transform?.cropRight ?? 0,
+        },
+        visualAdjustments: {
+          ...(prev?.visualAdjustments || {}),
+          ...(typeof bg.blur === "number" ? { blur: bg.blur } : {}),
+          ...(typeof bg.brightness === "number" ? { brightness: bg.brightness } : {}),
+          ...(typeof bg.contrast === "number" ? { contrast: bg.contrast } : {}),
+          ...(typeof bg.dim === "number" ? { dim: bg.dim } : {}),
+        },
+      });
+    }
+
+    // 3. Overlay clips
+    for (const ov of overlayClips) {
+      const startFrame = Math.max(0, Math.round(ov.start * activeSeqFps));
+      const endFrame = Math.max(startFrame + 1, Math.round(ov.end * activeSeqFps));
+      const prev = existingById.get(ov.id);
+      nextClips.push({
+        ...(prev || {}),
+        id: ov.id,
+        trackId: resolveCanonicalTrackId(effectiveTracks, "overlay", ov.track_id),
+        name: ov.label || "Overlay",
+        startFrame,
+        endFrame,
+        sourceIn: prev?.sourceIn ?? 0,
+        sourceOut: prev?.sourceOut ?? Math.max(0.04, ov.end - ov.start),
+        totalDurationSeconds: prev?.totalDurationSeconds ?? Math.max(0.04, ov.end - ov.start),
+        enabled: prev?.enabled ?? true,
+        mediaType: prev?.mediaType || "image",
+        assetKey: ov.asset_key,
+        assetPath: ov.asset_path,
+        assetUrl: ov.asset_url || ov.preview_url || prev?.assetUrl,
+        transform: {
+          ...(prev?.transform || {}),
+          x: ov.x,
+          y: ov.y,
+          scale: ov.scale,
+          rotation: prev?.transform?.rotation ?? 0,
+          opacity: ov.opacity,
+          fitMode: prev?.transform?.fitMode ?? "fit",
+        },
+      });
+    }
+
+    // 4. Music clips
+    for (const mc of musicClips) {
+      const startFrame = Math.max(0, Math.round(mc.start * activeSeqFps));
+      const endFrame = Math.max(startFrame + 1, Math.round(mc.end * activeSeqFps));
+      const prev = existingById.get(mc.id);
+      const sourceIn = mc.in_point ?? prev?.sourceIn ?? 0;
+      nextClips.push({
+        ...(prev || {}),
+        id: mc.id,
+        trackId: resolveCanonicalTrackId(effectiveTracks, "music", mc.track_id),
+        name: mc.label || "Music",
+        startFrame,
+        endFrame,
+        sourceIn,
+        sourceOut: sourceIn + Math.max(0.04, mc.end - mc.start),
+        totalDurationSeconds: Math.max(prev?.totalDurationSeconds ?? 0, sourceIn + (mc.end - mc.start)),
+        enabled: !mc.muted,
+        mediaType: "audio",
+        assetKey: mc.asset_key,
+        assetPath: mc.asset_path,
+        assetUrl: mc.audio_url || mc.url || prev?.assetUrl,
+        audioGain: mc.volume,
+        fadeInFrames: Math.round((mc.fade_in || 0) * activeSeqFps),
+        fadeOutFrames: Math.round((mc.fade_out || 0) * activeSeqFps),
+      });
+    }
+
+    // 5. Subtitle cues
+    const existingSubClips = tl.clips.filter(
+      (c) =>
+        c.mediaType === "subtitle" || trackKindById.get(c.trackId) === "subtitle",
+    );
+    cues.forEach((cue, idx) => {
+      const startFrame = Math.max(0, Math.round(cue.start * activeSeqFps));
+      const endFrame = Math.max(startFrame + 1, Math.round(cue.end * activeSeqFps));
+      const prev = existingSubClips[idx];
+      const clipId = prev?.id || `clip_sub_${idx}`;
+      nextClips.push({
+        ...(prev || {}),
+        id: clipId,
+        trackId: resolveCanonicalTrackId(effectiveTracks, "subtitle", cue.track_id),
+        name: cue.text || `Subtitle ${idx + 1}`,
+        startFrame,
+        endFrame,
+        sourceIn: 0,
+        sourceOut: Math.max(0.04, cue.end - cue.start),
+        totalDurationSeconds: Math.max(0.04, cue.end - cue.start),
+        enabled: prev?.enabled ?? true,
+        mediaType: "subtitle",
+        cueData: {
+          ...cue,
+          words: cue.words?.map((w) => ({ ...w })),
+          visual_plan: cue.visual_plan ? { ...cue.visual_plan } : undefined,
+        },
+      });
+    });
+
+    if (audioUrl) {
+      lastAudioUrlSyncedRef.current = audioUrl;
+      initializedMediaKeyRef.current = currentMediaKey;
+    } else {
+      initializedMediaKeyRef.current = "";
+    }
+
+    const tracksSignature = JSON.stringify(
+      effectiveTracks.map((t) => [t.id, t.kind, t.name, t.height, t.locked, t.hidden, t.muted, t.solo]),
+    );
+    const liveTracksSignature = JSON.stringify(
+      liveTracks.map((t) => [t.id, t.kind, t.name, t.height, t.locked, t.hidden, t.muted, t.solo]),
+    );
+
+    const clipSig = (list: TimelineClip[]) =>
+      JSON.stringify(
+        list.map((c) => [
+          c.id,
+          c.trackId,
+          c.startFrame,
+          c.endFrame,
+          c.sourceIn,
+          c.sourceOut,
+          c.enabled,
+          c.linkGroupId,
+          c.groupId,
+          c.name,
+          c.mediaType,
+          c.assetUrl,
+          c.themeId,
+          c.audioGain,
+          c.fadeInFrames,
+          c.fadeOutFrames,
+          c.transform?.scale,
+          c.transform?.panX,
+          c.transform?.panY,
+          c.transform?.rotation,
+          c.transform?.x,
+          c.transform?.y,
+          c.transform?.opacity,
+          c.transform?.fitMode,
+          c.transform?.cropTop,
+          c.transform?.cropBottom,
+          c.transform?.cropLeft,
+          c.transform?.cropRight,
+          c.cueData?.text,
+          c.cueData?.start,
+          c.cueData?.end,
+        ]),
+      );
+
+    const tracksChanged = tracksSignature !== liveTracksSignature;
+    const clipsChanged = clipSig(nextClips) !== clipSig(tl.clips);
+
+    if (tracksChanged || clipsChanged) {
+      syncingToStoreRef.current = true;
+      if (tracksChanged) tl.setTracks(effectiveTracks);
+      if (clipsChanged) tl.setClips(nextClips);
+      const maxEndFrame = nextClips.reduce((m, c) => Math.max(m, c.endFrame), 0);
+      const targetDurFrames = Math.max(
+        maxEndFrame,
+        Math.round(localDuration * activeSeqFps),
+      );
+      const activeSeqObj = seqState.sequences.find((s) => s.id === activeSequenceId);
+      if (activeSeqObj && targetDurFrames > activeSeqObj.config.totalDurationFrames) {
+        seqState.updateSequenceConfig(activeSequenceId, {
+          totalDurationFrames: targetDurFrames,
+        });
+      }
+      queueMicrotask(() => {
+        syncingToStoreRef.current = false;
+      });
+    }
+  }, [
+    cues,
+    bgClips,
+    overlayClips,
+    musicClips,
+    tracks,
+    audioUrl,
+    audioDuration,
+    isVideoSource,
+    voiceClipRange.start,
+    voiceClipRange.end,
+    voiceVolume,
+    voiceTrackId,
+    currentView,
+    activeSequenceId,
+    activeSeqFps,
+    dragLockDuration,
+    customSeqDuration,
+    audioFile?.name,
+    aiSettings.enableSpeakerVideo,
+    backgrounds,
+  ]);
+
+  const buildV2ProjectSnapshot = (baseProject: MedSubProject): MedSubProject => {
+    const seqStore = useSequenceStore.getState();
+    const tlStore = useTimelineStore.getState();
+    const draft: MedSubProject = {
+      ...baseProject,
+      schemaVersion: undefined,
+      cues,
+      style,
+      font,
+      customFont,
+      customFontKey,
+      aiSettings,
+      tracks,
+      bgClips,
+      overlayClips,
+      musicClips,
+      updatedAt: new Date().toISOString(),
+    };
+    const migratedPrimary = migrateLegacyProject(draft);
+    const activeSeqId = seqStore.activeSequenceId || migratedPrimary.activeSequenceId;
+    const primarySeq = migratedPrimary.sequences[0];
+    const hasLiveStoreState =
+      seqStore.hydratedSequenceId === activeSeqId && tlStore.tracks.length > 0;
+    const syncedPrimarySeq = {
+      ...primarySeq,
+      id: activeSeqId,
+      config: {
+        ...(seqStore.sequences.find((s) => s.id === activeSeqId)?.config ?? primarySeq.config),
+        id: activeSeqId,
+      },
+      tracks: hasLiveStoreState ? tlStore.tracks : primarySeq.tracks,
+      clips: hasLiveStoreState ? tlStore.clips : primarySeq.clips,
+    };
+    const hasMultiple = seqStore.sequences.length > 1;
+    const allSequences = hasMultiple
+      ? seqStore.sequences.map((s) => (s.id === activeSeqId ? syncedPrimarySeq : s))
+      : [syncedPrimarySeq];
+    const viewStates = seqStore.getProjectViewStates();
+
+    return {
+      ...draft,
+      schemaVersion: 2,
+      fps: activeSeqFps,
+      activeSequenceId: activeSeqId,
+      sequences: allSequences,
+      lastViewState: viewStates,
+    };
+  };
+
   const loadProjectData = (data: MedSubProject, filePath?: string) => {
+    const migratedV2 = migrateLegacyProject(data);
+    useSequenceStore
+      .getState()
+      .loadSequences(migratedV2.sequences, migratedV2.activeSequenceId, migratedV2.lastViewState);
+    useHistoryStore.getState().syncActiveSequenceHistory(migratedV2.activeSequenceId);
+
+    const activeSeq =
+      migratedV2.sequences.find((s) => s.id === migratedV2.activeSequenceId) ??
+      migratedV2.sequences[0];
+    const seqFps = activeSeq.config.fps || 30;
+    const restoredView = migratedV2.lastViewState?.[activeSeq.id];
+
+    const resolvedCues: Cue[] =
+      Array.isArray(data.cues) && data.cues.length > 0
+        ? data.cues
+        : activeSeq.clips
+            .filter((c) => c.mediaType === "subtitle" && c.cueData)
+            .map((c) => c.cueData as Cue);
+
+    const resolvedBgClips: BackgroundClipItem[] = Array.isArray(data.bgClips)
+      ? data.bgClips
+      : activeSeq.clips
+          .filter((c) => activeSeq.tracks.find((t) => t.id === c.trackId)?.kind === "background")
+          .map((c) => ({
+            id: c.id,
+            track_id: c.trackId,
+            theme_id: c.themeId || "",
+            label: c.name,
+            preview_url: c.assetUrl,
+            asset_url: c.assetUrl,
+            asset_path: c.assetPath,
+            asset_key: c.assetKey,
+            media_type: c.mediaType === "image" ? "image" : "video",
+            start: c.startFrame / seqFps,
+            end: c.endFrame / seqFps,
+            fit_mode: c.transform?.fitMode === "custom" ? "fill" : c.transform?.fitMode,
+            scale: c.transform?.scale,
+            pan_x: c.transform?.panX,
+            pan_y: c.transform?.panY,
+            rotation: c.transform?.rotation,
+            opacity: c.transform?.opacity,
+            cropTop: c.transform?.cropTop,
+            cropBottom: c.transform?.cropBottom,
+            cropLeft: c.transform?.cropLeft,
+            cropRight: c.transform?.cropRight,
+          }));
+
+    const resolvedOverlayClips: OverlayClipItem[] = Array.isArray(data.overlayClips)
+      ? data.overlayClips
+      : activeSeq.clips
+          .filter((c) => activeSeq.tracks.find((t) => t.id === c.trackId)?.kind === "overlay")
+          .map((c) => ({
+            id: c.id,
+            track_id: c.trackId,
+            asset_key: c.assetKey,
+            asset_path: c.assetPath,
+            asset_url: c.assetUrl,
+            preview_url: c.assetUrl,
+            label: c.name,
+            start: c.startFrame / seqFps,
+            end: c.endFrame / seqFps,
+            x: c.transform?.x ?? 50,
+            y: c.transform?.y ?? 50,
+            scale: c.transform?.scale ?? 1,
+            opacity: c.transform?.opacity ?? 1,
+          }));
+
+    const resolvedMusicClips: MusicClipItem[] = Array.isArray(data.musicClips)
+      ? data.musicClips
+      : activeSeq.clips
+          .filter((c) => activeSeq.tracks.find((t) => t.id === c.trackId)?.kind === "music")
+          .map((c) => ({
+            id: c.id,
+            track_id: c.trackId,
+            asset_key: c.assetKey,
+            asset_path: c.assetPath,
+            audio_url: c.assetUrl,
+            label: c.name,
+            start: c.startFrame / seqFps,
+            end: c.endFrame / seqFps,
+            in_point: c.sourceIn,
+            volume: c.audioGain ?? 1,
+            fade_in: (c.fadeInFrames ?? 0) / seqFps,
+            fade_out: (c.fadeOutFrames ?? 0) / seqFps,
+            muted: !c.enabled,
+          }));
+
+    const loadedAiSettings: AISettingsConfig = {
+      ...defaultAISettings,
+      ...(data.aiSettings || {}),
+      seqWidth: data.aiSettings?.seqWidth ?? activeSeq.config.width,
+      seqHeight: data.aiSettings?.seqHeight ?? activeSeq.config.height,
+      seqAspect: data.aiSettings?.seqAspect ?? activeSeq.config.aspectRatio,
+      fps: data.aiSettings?.fps ?? seqFps,
+    };
+
+    const loadedTracks: SequenceTrack[] =
+      activeSeq.tracks.length > 0
+        ? activeSeq.tracks.map((t) => ({
+            id: t.id,
+            kind: t.kind,
+            name: t.name,
+            height: t.height,
+            locked: t.locked,
+            hidden: t.hidden,
+            muted: t.muted,
+            solo: t.solo,
+          }))
+        : makeDefaultTracks();
+
     const loaded: MedSubProject = {
       ...data,
+      schemaVersion: 2,
+      fps: seqFps,
+      activeSequenceId: migratedV2.activeSequenceId,
+      sequences: migratedV2.sequences,
+      lastViewState: migratedV2.lastViewState,
+      cues: resolvedCues,
+      aiSettings: loadedAiSettings,
+      tracks: loadedTracks,
+      bgClips: resolvedBgClips,
+      overlayClips: resolvedOverlayClips,
+      musicClips: resolvedMusicClips,
       filePath: filePath || data.filePath,
       updatedAt: new Date().toISOString(),
     };
+
+    syncingFromStoreRef.current = true;
+    syncedSeqIdRef.current = activeSeq.id;
     setCurrentProject(loaded);
-    setCues(Array.isArray(loaded.cues) ? loaded.cues : []);
+    setCues(resolvedCues);
     if (loaded.style) {
       setStyle(loaded.style);
     }
@@ -921,20 +2170,22 @@ export default function App() {
     }
     if (loaded.customFont) setCustomFont(loaded.customFont);
     if (loaded.customFontKey) setCustomFontKey(loaded.customFontKey);
-    if (loaded.aiSettings) setAiSettings({ ...defaultAISettings, ...loaded.aiSettings });
-    const loadedTracks =
-      Array.isArray(loaded.tracks) && loaded.tracks.length > 0
-        ? loaded.tracks
-        : makeDefaultTracks();
+    setAiSettings(loadedAiSettings);
+    setBgClips(resolvedBgClips);
+    setOverlayClips(resolvedOverlayClips);
+    setMusicClips(resolvedMusicClips);
     setTracks(loadedTracks);
-    setVoiceTrackId(loadedTracks.find((t) => t.kind === "voice")?.id || "");
-    setSelectedTrackLayer(loadedTracks.find((t) => t.kind === "subtitle")?.id || "");
-    setTime(0);
+    setVoiceTrackId(loadedTracks.find((t) => t.kind === "voice")?.id || "a1");
+    setSelectedTrackLayer(loadedTracks.find((t) => t.kind === "subtitle")?.id || "s1");
+    setTime(restoredView?.playheadFrame ? restoredView.playheadFrame / seqFps : 0);
     setSelectedCue(0);
-    setSelectedCues(loaded.cues?.length ? [0] : []);
+    setSelectedCues(resolvedCues.length ? [0] : []);
     setCurrentView("editor");
     setHasUnsavedChanges(false);
     saveToRecentProjects(loaded);
+    queueMicrotask(() => {
+      syncingFromStoreRef.current = false;
+    });
     notify(`Opened project "${loaded.name}"`);
   };
 
@@ -963,6 +2214,7 @@ export default function App() {
     finishCreation(initialProjCues);
 
     function finishCreation(resolvedCues: Cue[]) {
+      const dims = presetDimensions(config.preset);
       const newProj: MedSubProject = {
         id: `proj_${Date.now()}`,
         name: config.name,
@@ -973,13 +2225,17 @@ export default function App() {
         style: defaults,
         font: "Cairo",
         audioFileName: config.audioFile?.name,
-        aiSettings: defaultAISettings,
+        aiSettings: {
+          ...defaultAISettings,
+          ...dims,
+        },
       };
 
       if (config.audioFile) {
         uploadAudio(config.audioFile);
       } else {
         setAudioFile(null);
+        setSpeakerSourcePath(null);
         setAudioUrl("");
         setAudioDuration(0);
         setVoiceClipRange({ start: 0, end: 0 });
@@ -1020,17 +2276,7 @@ export default function App() {
 
   const handleSaveProject = async () => {
     if (!currentProject) return;
-    const updated: MedSubProject = {
-      ...currentProject,
-      cues,
-      style,
-      font,
-      customFont,
-      customFontKey,
-      aiSettings,
-      tracks,
-      updatedAt: new Date().toISOString(),
-    };
+    const updated = buildV2ProjectSnapshot(currentProject);
 
     if (window.electronAPI) {
       let targetPath = updated.filePath;
@@ -1066,17 +2312,7 @@ export default function App() {
 
   const handleSaveProjectAs = async () => {
     if (!currentProject) return;
-    const updated: MedSubProject = {
-      ...currentProject,
-      cues,
-      style,
-      font,
-      customFont,
-      customFontKey,
-      aiSettings,
-      tracks,
-      updatedAt: new Date().toISOString(),
-    };
+    const updated = buildV2ProjectSnapshot(currentProject);
 
     if (window.electronAPI) {
       const chosen = await window.electronAPI.showSaveProjectDialog(updated.name);
@@ -1183,6 +2419,14 @@ export default function App() {
         ).length;
       case "voice":
         return audioFile && voiceTrackId === t.id ? 1 : 0;
+      case "speaker":
+        return isVideoSource ? 1 : 0;
+      case "background":
+        return bgClips.filter((b) => resolveTrackId("background", b.track_id) === t.id).length;
+      case "overlay":
+        return overlayClips.filter((o) => resolveTrackId("overlay", o.track_id) === t.id).length;
+      case "music":
+        return musicClips.filter((m) => resolveTrackId("music", m.track_id) === t.id).length;
     }
   };
   const updateTrack = (id: string, patch: Partial<SequenceTrack>) => {
@@ -1387,6 +2631,7 @@ export default function App() {
   const duration =
     dragLockDuration ??
     Math.max(contentDuration + (audioDuration > 0 ? 1.5 : 5), customSeqDuration, 10);
+  durationRef.current = duration;
   const cueIndex = cues.findIndex(
     (c) => time >= c.start && time < c.end && cueSubtitleVisible(c),
   );
@@ -1478,17 +2723,57 @@ export default function App() {
       .catch(() => {});
     fetch(`${API_BASE}/api/fonts`)
       .then((r) => (r.ok ? r.json() : Promise.reject()))
-      .then((data: { custom?: { key: string; display_name: string }[] }) => {
+      .then((data: {
+        presets?: { key: string; available?: boolean }[];
+        custom?: { key: string; display_name: string }[];
+      }) => {
         if (!active) return;
         setBackendOnline(true);
         if (data.custom?.length && !customFontKey) {
           setCustomFont(data.custom[0].display_name);
           setCustomFontKey(data.custom[0].key);
         }
+        if (typeof FontFace !== "undefined") {
+          const cssFamilyByKey: Record<string, string> = {
+            "Cairo-Bold": "Cairo",
+            "Tajawal-Bold": "Tajawal",
+            "Almarai-ExtraBold": "Almarai",
+            "Changa-Bold": "Changa",
+            "Thmanyah-Bold": "Thmanyah-Bold",
+            "DINNextLTArabic-Bold": "DINNextLTArabic-Bold",
+            "LyonArabic-Bold": "LyonArabic-Bold",
+          };
+          for (const preset of data.presets || []) {
+            if (!preset.available) continue;
+            const cssFamily = cssFamilyByKey[preset.key];
+            if (!cssFamily) continue;
+            const weight = preset.key === "Almarai-ExtraBold" ? "800" : "700";
+            const face = new FontFace(
+              cssFamily,
+              `url(${API_BASE}/api/fonts/file/${encodeURIComponent(preset.key)})`,
+              { weight },
+            );
+            face
+              .load()
+              .then((loaded) => {
+                if (active) document.fonts.add(loaded);
+              })
+              .catch(() => {});
+          }
+        }
       })
       .catch(() => {
         if (active) setBackendOnline(false);
       });
+    fetch(`${API_BASE}/api/backgrounds`)
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then((data: { backgrounds?: BackgroundItem[] }) => {
+        if (!active) return;
+        if (Array.isArray(data.backgrounds) && data.backgrounds.length > 0) {
+          setBackgrounds(data.backgrounds);
+        }
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -1518,7 +2803,7 @@ export default function App() {
     const updateBox = () => {
       const targetWordEl = wordSpanRefs.current[activeWord];
       if (!targetWordEl || !previewRef.current) return;
-      const scalePx = previewRef.current.clientWidth / 1080;
+      const scalePx = previewRef.current.clientWidth / activeSeqWidth;
       const padXPx = style.padX * scalePx;
       const padYPx = style.padY * scalePx * 0.45;
       const sameCue = prevCueIndexRef.current === cueIndex;
@@ -1549,7 +2834,14 @@ export default function App() {
   const recordSnapshot = () => {
     setHistory((h) => [
       ...h.slice(-49),
-      { style: { ...style }, cues: cues.map((c) => ({ ...c })) },
+      {
+        style: { ...style },
+        cues: cues.map((c) => ({ ...c })),
+        bgClips: bgClips.map((b) => ({ ...b })),
+        overlayClips: overlayClips.map((o) => ({ ...o })),
+        musicClips: musicClips.map((m) => ({ ...m })),
+        aiSettings: { ...aiSettings },
+      },
     ]);
     setFuture([]);
   };
@@ -1557,15 +2849,60 @@ export default function App() {
     recordSnapshot();
     setStyle((s) => ({ ...s, [key]: value }));
   };
+  const tlClipForKind = (
+    kind: "speaker" | "voice",
+    frame: number,
+  ): TimelineClip | undefined => {
+    const tl = useTimelineStore.getState();
+    const kindByTrack = new Map(tl.tracks.map((t) => [t.id, t.kind]));
+    const fallbackTrackId = kind === "speaker" ? "v1" : "a1";
+    const clipsOfKind = tl.clips.filter(
+      (c) =>
+        kindByTrack.get(c.trackId) === kind ||
+        (!kindByTrack.has(c.trackId) && c.trackId === fallbackTrackId),
+    );
+    return clipsOfKind.find((c) => frame >= c.startFrame && frame < c.endFrame);
+  };
+
+  const hasAnyClipsOfKind = (kind: "speaker" | "voice"): boolean => {
+    const tl = useTimelineStore.getState();
+    const kindByTrack = new Map(tl.tracks.map((t) => [t.id, t.kind]));
+    const fallbackTrackId = kind === "speaker" ? "v1" : "a1";
+    return tl.clips.some(
+      (c) =>
+        kindByTrack.get(c.trackId) === kind ||
+        (!kindByTrack.has(c.trackId) && c.trackId === fallbackTrackId),
+    );
+  };
+
   const seek = (value: number) => {
     const next = Math.min(duration, Math.max(0, Number(value.toFixed(4))));
+    const fps = activeSeqFpsRef.current;
+    const frame = Math.round(next * fps);
+    currentTimeRef.current = next;
+    useNavigationStore
+      .getState()
+      .setPlayheadFrame(frame);
     setTime(next);
+    const vceClip = tlClipForKind("voice", frame);
+    const spkClip = tlClipForKind("speaker", frame);
     if (audioRef.current) {
       try {
-        audioRef.current.currentTime = next;
+        audioRef.current.currentTime = vceClip
+          ? Math.max(0, next - (vceClip.startFrame / fps - vceClip.sourceIn))
+          : next;
+      } catch {}
+    }
+    if (speakerVideoRef.current) {
+      try {
+        speakerVideoRef.current.currentTime = spkClip
+          ? Math.max(0, next - (spkClip.startFrame / fps - spkClip.sourceIn))
+          : next;
       } catch {}
     }
   };
+  const seekRef = useRef<(value: number) => void>(seek);
+  seekRef.current = seek;
   const snapTime = (
     rawTime: number,
     ignoreIndex = -1,
@@ -1801,22 +3138,264 @@ export default function App() {
     }
   }, [toast]);
   useEffect(() => {
-    if (!audioFile) return;
+    if (!audioFile) {
+      setWaveformPeaks([]);
+      setVideoThumbnails([]);
+      setDetectedSilences([]);
+      return;
+    }
     const url = URL.createObjectURL(audioFile);
     setAudioUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [audioFile]);
+
+    // 1. Decode real 160-bar acoustic peak waveform via Web Audio API + client-side silence detector
+    let cancelled = false;
+    const decodeAudioPeaks = async () => {
+      try {
+        const arrayBuf = await audioFile.arrayBuffer();
+        if (cancelled) return;
+        const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+        const ctx = new AudioCtx();
+        const audioBuf = await ctx.decodeAudioData(arrayBuf.slice(0));
+        void ctx.close();
+        if (cancelled) return;
+        const raw = audioBuf.getChannelData(0);
+        const bars = 160;
+        const blockSize = Math.max(1, Math.floor(raw.length / bars));
+        const peaks: number[] = [];
+        for (let i = 0; i < bars; i++) {
+          let sum = 0;
+          const start = i * blockSize;
+          const step = Math.max(1, Math.floor(blockSize / 64));
+          let count = 0;
+          for (let j = 0; j < blockSize && start + j < raw.length; j += step) {
+            sum += Math.abs(raw[start + j]);
+            count++;
+          }
+          peaks.push(count > 0 ? sum / count : 0);
+        }
+        const maxPeak = Math.max(...peaks, 0.01);
+        const normalized = peaks.map((p) => Math.min(1, p / maxPeak));
+        setWaveformPeaks(normalized);
+
+        // Also highlight candidate silence zones visually on Track A1 waveform
+        const dur = audioBuf.duration;
+        const silences: { start: number; end: number; duration: number }[] = [];
+        let silStart: number | null = null;
+        for (let i = 0; i < normalized.length; i++) {
+          const t = (i / normalized.length) * dur;
+          if (normalized[i] < 0.065) {
+            if (silStart === null) silStart = t;
+          } else if (silStart !== null) {
+            if (t - silStart >= minSilenceSec) {
+              silences.push({ start: Number(silStart.toFixed(2)), end: Number(t.toFixed(2)), duration: Number((t - silStart).toFixed(2)) });
+            }
+            silStart = null;
+          }
+        }
+        if (silStart !== null && dur - silStart >= minSilenceSec) {
+          silences.push({ start: Number(silStart.toFixed(2)), end: Number(dur.toFixed(2)), duration: Number((dur - silStart).toFixed(2)) });
+        }
+        setDetectedSilences(silences);
+      } catch {
+        // Fallback if browser cannot decode container audio directly
+      }
+    };
+    void decodeAudioPeaks();
+
+    // 2. If video file, sample 8 thumbnail frames for the Premiere V1 Filmstrip track
+    if (/\.(mp4|mov|mkv|webm)$/i.test(audioFile.name)) {
+      const vid = document.createElement("video");
+      vid.src = url;
+      vid.muted = true;
+      vid.playsInline = true;
+      vid.preload = "auto";
+      const thumbs: string[] = [];
+      vid.onloadedmetadata = async () => {
+        const d = vid.duration || 10;
+        const vw = vid.videoWidth || 1080;
+        const vh = vid.videoHeight || 1920;
+        // Detect aspect ratio and default sequence resolution to 9:16 (1080×1920)
+        // while recording source dimensions and matching standard canvas presets
+        const ratio = vw / Math.max(1, vh);
+        let seqW = 1080;
+        let seqH = 1920;
+        let seqA = "9:16";
+        if (ratio > 1.35) {
+          seqW = 1920;
+          seqH = 1080;
+          seqA = "16:9";
+        } else if (Math.abs(ratio - 1.0) < 0.12) {
+          seqW = 1080;
+          seqH = 1080;
+          seqA = "1:1";
+        }
+        setAiSettings((prev) => ({
+          ...prev,
+          seqWidth: prev.seqWidth || seqW,
+          seqHeight: prev.seqHeight || seqH,
+          seqAspect: prev.seqAspect || seqA,
+        }));
+        const c = document.createElement("canvas");
+        c.width = 72;
+        c.height = 128;
+        const cx = c.getContext("2d");
+        const count = 8;
+        for (let i = 0; i < count; i++) {
+          if (cancelled) return;
+          const targetT = Math.min(d - 0.05, Math.max(0.05, ((i + 0.5) / count) * d));
+          await new Promise<void>((resolve) => {
+            const onSeeked = () => {
+              vid.removeEventListener("seeked", onSeeked);
+              if (cx) {
+                cx.drawImage(vid, 0, 0, c.width, c.height);
+                thumbs.push(c.toDataURL("image/jpeg", 0.65));
+              }
+              resolve();
+            };
+            vid.addEventListener("seeked", onSeeked);
+            vid.currentTime = targetT;
+          });
+        }
+        if (!cancelled) setVideoThumbnails(thumbs);
+      };
+    } else {
+      setVideoThumbnails([]);
+    }
+
+    return () => {
+      cancelled = true;
+      URL.revokeObjectURL(url);
+    };
+  }, [audioFile, minSilenceSec]);
+  const getSpeakerClipOffsetSec = (frame: number, fps: number): number => {
+    const spk = tlClipForKind("speaker", frame);
+    return spk ? spk.startFrame / fps - spk.sourceIn : 0;
+  };
+  const getVoiceClipOffsetSec = (frame: number, fps: number): number => {
+    const vce = tlClipForKind("voice", frame);
+    return vce ? vce.startFrame / fps - vce.sourceIn : 0;
+  };
+
+  const pausePlaybackNow = () => {
+    const audioEl = audioRef.current;
+    const videoEl = speakerVideoRef.current;
+    const musicEl = musicAudioRef.current;
+    audioEl?.pause();
+    videoEl?.pause();
+    musicEl?.pause();
+
+    const fps = activeSeqFpsRef.current;
+    const approxFrame = Math.round(currentTimeRef.current * fps);
+    let exactSec = currentTimeRef.current;
+    if (
+      audioUrl &&
+      audioEl &&
+      audioEl.readyState >= 1 &&
+      Number.isFinite(audioEl.currentTime) &&
+      (Boolean(tlClipForKind("voice", approxFrame)) || !hasAnyClipsOfKind("voice"))
+    ) {
+      exactSec = audioEl.currentTime + getVoiceClipOffsetSec(approxFrame, fps);
+    } else if (
+      videoEl &&
+      videoEl.readyState >= 2 &&
+      Number.isFinite(videoEl.currentTime) &&
+      Boolean(tlClipForKind("speaker", approxFrame))
+    ) {
+      exactSec = videoEl.currentTime + getSpeakerClipOffsetSec(approxFrame, fps);
+    }
+
+    const maxDur = durationRef.current > 0 ? durationRef.current : exactSec;
+    exactSec = Math.min(maxDur, Math.max(0, Number(exactSec.toFixed(4))));
+    const exactFrame = Math.round(exactSec * fps);
+
+    if (audioEl && audioUrl) {
+      const targetAudSec = Math.max(
+        0,
+        exactSec - getVoiceClipOffsetSec(exactFrame, fps),
+      );
+      try {
+        if (Math.abs(audioEl.currentTime - targetAudSec) > 0.005) {
+          audioEl.currentTime = targetAudSec;
+        }
+      } catch {}
+    }
+    if (videoEl) {
+      const targetVidSec = Math.max(
+        0,
+        exactSec - getSpeakerClipOffsetSec(exactFrame, fps),
+      );
+      try {
+        if (Math.abs(videoEl.currentTime - targetVidSec) > 0.005) {
+          videoEl.currentTime = targetVidSec;
+        }
+      } catch {}
+    }
+
+    currentTimeRef.current = exactSec;
+    playingRef.current = false;
+    shuttleRateRef.current = 1;
+    useNavigationStore.getState().setPlayheadFrame(exactFrame);
+    setPlaying(false);
+    setShuttleRate(1);
+    setTime(exactSec);
+  };
+  const pausePlaybackRef = useRef<() => void>(pausePlaybackNow);
+  pausePlaybackRef.current = pausePlaybackNow;
+
   useEffect(() => {
     if (!playing) {
       audioRef.current?.pause();
+      speakerVideoRef.current?.pause();
+      musicAudioRef.current?.pause();
       return;
     }
+    const fps = activeSeqFpsRef.current;
+    const initSec = currentTimeRef.current;
+    const initFrame = Math.round(initSec * fps);
+    const mediaInitialized =
+      Boolean(audioUrl) &&
+      initializedMediaKeyRef.current === `${activeSequenceId}::${audioUrl}`;
+    const initVoiceClip = tlClipForKind("voice", initFrame);
+    const initSpeakerClip = tlClipForKind("speaker", initFrame);
+    const voiceActiveAtInit = Boolean(initVoiceClip) || !mediaInitialized;
+    const speakerActiveAtInit = Boolean(initSpeakerClip) || !mediaInitialized;
+
     if (audioRef.current) {
-      if (shuttleRate > 0) {
+      if (shuttleRate > 0 && voiceActiveAtInit) {
+        if (audioUrl && audioRef.current.readyState >= 1) {
+          const targetAudSec = Math.max(
+            0,
+            initSec - getVoiceClipOffsetSec(initFrame, fps),
+          );
+          try {
+            if (Math.abs(audioRef.current.currentTime - targetAudSec) > 0.02) {
+              audioRef.current.currentTime = targetAudSec;
+            }
+          } catch {}
+        }
         audioRef.current.playbackRate = Math.min(4, Math.max(0.25, shuttleRate));
-        audioRef.current.play().catch(() => notify("Audio could not play. Check the uploaded file."));
+        audioRef.current.play().catch(() => notify("Media could not play. Check the uploaded file."));
       } else {
         audioRef.current.pause();
+      }
+    }
+    if (speakerVideoRef.current) {
+      if (shuttleRate > 0 && speakerActiveAtInit) {
+        if (speakerVideoRef.current.readyState >= 1) {
+          const targetVidSec = Math.max(
+            0,
+            initSec - getSpeakerClipOffsetSec(initFrame, fps),
+          );
+          try {
+            if (Math.abs(speakerVideoRef.current.currentTime - targetVidSec) > 0.02) {
+              speakerVideoRef.current.currentTime = targetVidSec;
+            }
+          } catch {}
+        }
+        speakerVideoRef.current.playbackRate = Math.min(4, Math.max(0.25, shuttleRate));
+        speakerVideoRef.current.play().catch(() => {});
+      } else {
+        speakerVideoRef.current.pause();
       }
     }
     let previous = performance.now();
@@ -1824,47 +3403,159 @@ export default function App() {
     const tick = (now: number) => {
       const delta = ((now - previous) / 1000) * shuttleRate;
       previous = now;
-      setTime((t) => {
-        const audioEl = audioRef.current;
-        const useAudioClock =
-          Boolean(audioUrl) &&
+
+      const audioEl = audioRef.current;
+      const videoEl = speakerVideoRef.current;
+      const activeFps = activeSeqFpsRef.current;
+      const approxFrame = Math.round(currentTimeRef.current * activeFps);
+      const curVoiceClip = tlClipForKind("voice", approxFrame);
+      const curSpeakerClip = tlClipForKind("speaker", approxFrame);
+      const isInitNow =
+        Boolean(audioUrl) &&
+        initializedMediaKeyRef.current === `${activeSequenceId}::${audioUrl}`;
+      const voiceAllowed = Boolean(curVoiceClip) || !isInitNow;
+      const speakerAllowed = Boolean(curSpeakerClip) || !isInitNow;
+
+      const useAudioClock = Boolean(
+        voiceAllowed &&
+          audioUrl &&
           audioEl &&
           !audioEl.paused &&
+          audioEl.readyState >= 1 &&
           shuttleRate > 0 &&
-          Number.isFinite(audioEl.currentTime);
-        const next = useAudioClock ? audioEl!.currentTime : t + delta;
-        const loopStart =
-          inPoint !== null && outPoint !== null && outPoint > inPoint
-            ? inPoint
-            : loopEnabled && cues[targetCueIndex]
-              ? cues[targetCueIndex].start
-              : 0;
-        const loopEnd =
-          inPoint !== null && outPoint !== null && outPoint > inPoint
-            ? outPoint
-            : loopEnabled && cues[targetCueIndex]
-              ? cues[targetCueIndex].end
-              : duration;
-        if (loopEnabled && shuttleRate > 0 && next >= loopEnd) {
-          if (audioRef.current) audioRef.current.currentTime = loopStart;
-          return loopStart;
+          Number.isFinite(audioEl.currentTime) &&
+          (audioEl.duration > 0 || audioEl.currentTime > 0),
+      );
+      const useVideoClock = Boolean(
+        !useAudioClock &&
+          speakerAllowed &&
+          videoEl &&
+          !videoEl.paused &&
+          videoEl.readyState >= 2 &&
+          shuttleRate > 0 &&
+          Number.isFinite(videoEl.currentTime) &&
+          Number.isFinite(videoEl.duration) &&
+          videoEl.duration > 0,
+      );
+
+      let next: number;
+      if (useAudioClock) {
+        next = audioEl!.currentTime + getVoiceClipOffsetSec(approxFrame, activeFps);
+      } else if (useVideoClock) {
+        const offsetSec = getSpeakerClipOffsetSec(approxFrame, activeFps);
+        next = videoEl!.currentTime + offsetSec;
+      } else {
+        next = currentTimeRef.current + delta;
+      }
+
+      const resolvedNextFrame = Math.round(next * activeFps);
+      const nextVoiceClip = tlClipForKind("voice", resolvedNextFrame);
+      const nextSpeakerClip = tlClipForKind("speaker", resolvedNextFrame);
+      const nextVoiceAllowed = Boolean(nextVoiceClip) || !isInitNow;
+      const nextSpeakerAllowed = Boolean(nextSpeakerClip) || !isInitNow;
+
+      if (audioEl && audioUrl) {
+        if (!nextVoiceAllowed) {
+          if (!audioEl.paused) audioEl.pause();
+        } else if (shuttleRate > 0 && audioEl.paused) {
+          const targetAudSec = Math.max(
+            0,
+            next - getVoiceClipOffsetSec(resolvedNextFrame, activeFps),
+          );
+          try {
+            if (Math.abs(audioEl.currentTime - targetAudSec) > 0.04) {
+              audioEl.currentTime = targetAudSec;
+            }
+          } catch {}
+          audioEl.playbackRate = Math.min(4, Math.max(0.25, shuttleRate));
+          audioEl.play().catch(() => {});
         }
-        if (next >= duration) {
-          if (loopEnabled) {
-            if (audioRef.current) audioRef.current.currentTime = loopStart;
-            return loopStart;
+      }
+
+      if (videoEl) {
+        if (!nextSpeakerAllowed) {
+          if (!videoEl.paused) videoEl.pause();
+        } else if (videoEl.readyState >= 2) {
+          const offsetSec = getSpeakerClipOffsetSec(resolvedNextFrame, activeFps);
+          const targetVidSec = Math.max(0, next - offsetSec);
+          if (useAudioClock && Math.abs(videoEl.currentTime - targetVidSec) > 0.04) {
+            try {
+              videoEl.currentTime = targetVidSec;
+            } catch {}
           }
-          setPlaying(false);
-          setShuttleRate(1);
-          return duration;
+          if (shuttleRate > 0 && videoEl.paused) {
+            try {
+              if (Math.abs(videoEl.currentTime - targetVidSec) > 0.04) {
+                videoEl.currentTime = targetVidSec;
+              }
+            } catch {}
+            videoEl.playbackRate = Math.min(4, Math.max(0.25, shuttleRate));
+            videoEl.play().catch(() => {});
+          }
         }
-        if (next <= 0) {
-          setPlaying(false);
-          setShuttleRate(1);
-          return 0;
+      }
+
+      const loopStart =
+        inPoint !== null && outPoint !== null && outPoint > inPoint
+          ? inPoint
+          : loopEnabled && cues[targetCueIndex]
+            ? cues[targetCueIndex].start
+            : 0;
+      const loopEnd =
+        inPoint !== null && outPoint !== null && outPoint > inPoint
+          ? outPoint
+          : loopEnabled && cues[targetCueIndex]
+            ? cues[targetCueIndex].end
+            : duration;
+
+      if (loopEnabled && shuttleRate > 0 && next >= loopEnd) {
+        seekRef.current(loopStart);
+        lastUiTimeSyncMsRef.current = now;
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
+      if (next >= duration) {
+        if (loopEnabled) {
+          seekRef.current(loopStart);
+          lastUiTimeSyncMsRef.current = now;
+          rafId = window.requestAnimationFrame(tick);
+          return;
         }
-        return next;
-      });
+        currentTimeRef.current = duration;
+        playingRef.current = false;
+        audioRef.current?.pause();
+        speakerVideoRef.current?.pause();
+        useNavigationStore
+          .getState()
+          .setPlayheadFrame(Math.round(duration * activeFps));
+        setPlaying(false);
+        setShuttleRate(1);
+        setTime(duration);
+        return;
+      }
+      if (next <= 0 && shuttleRate < 0) {
+        currentTimeRef.current = 0;
+        playingRef.current = false;
+        audioRef.current?.pause();
+        speakerVideoRef.current?.pause();
+        useNavigationStore.getState().setPlayheadFrame(0);
+        setPlaying(false);
+        setShuttleRate(1);
+        setTime(0);
+        return;
+      }
+
+      const clampedNext = Math.max(0, next);
+      currentTimeRef.current = clampedNext;
+      const nextFrame = Math.round(clampedNext * activeFps);
+      const nav = useNavigationStore.getState();
+      if (nav.playheadFrame !== nextFrame) {
+        nav.setPlayheadFrame(nextFrame);
+      }
+      if (now - lastUiTimeSyncMsRef.current >= 120) {
+        lastUiTimeSyncMsRef.current = now;
+        setTime(clampedNext);
+      }
       rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);
@@ -1880,6 +3571,179 @@ export default function App() {
       scroller.scrollLeft = Math.max(0, playheadX - scroller.clientWidth * 0.35);
     }
   }, [time, duration, timelineZoom]);
+  const nleShortcutActionsRef = useRef<{
+    onTogglePlay: () => void;
+    onShuttle: (direction: -1 | 0 | 1) => void;
+    onToggleSnap: (enabled: boolean) => void;
+    onSetInMark: (frame: number) => void;
+    onSetOutMark: (frame: number) => void;
+    onDelete: () => void;
+    onRippleDelete: () => void;
+    onFitZoom: (zoom: number) => void;
+    onUndo: () => void;
+    onRedo: () => void;
+  } | null>(null);
+
+  nleShortcutActionsRef.current = {
+    onTogglePlay: () => {
+      if (playingRef.current) {
+        pausePlaybackNow();
+        return;
+      }
+      setShuttleRate(1);
+      if (currentTimeRef.current >= duration) seek(0);
+      playingRef.current = true;
+      setPlaying(true);
+    },
+    onShuttle: (direction) => {
+      if (direction === 0) {
+        pausePlaybackNow();
+        return;
+      }
+      if (direction > 0) {
+        if (!playingRef.current || shuttleRateRef.current < 0) {
+          setShuttleRate(1);
+          if (currentTimeRef.current >= duration) seek(0);
+          playingRef.current = true;
+          setPlaying(true);
+        } else {
+          const speeds = [1, 1.5, 2, 4];
+          const nextIdx = Math.min(speeds.length - 1, speeds.indexOf(shuttleRateRef.current) + 1);
+          setShuttleRate(speeds[nextIdx] ?? 2);
+        }
+        return;
+      }
+      if (!playingRef.current || shuttleRateRef.current > 0) {
+        setShuttleRate(-1);
+        playingRef.current = true;
+        setPlaying(true);
+      } else {
+        const speeds = [-1, -2, -4];
+        const nextIdx = Math.min(speeds.length - 1, speeds.indexOf(shuttleRate) + 1);
+        setShuttleRate(speeds[nextIdx] ?? -2);
+      }
+    },
+    onToggleSnap: (enabled) => {
+      setSnapEnabled(enabled);
+      notify(enabled ? "Timeline snapping ON (N)" : "Timeline snapping OFF");
+    },
+    onSetInMark: (frame) => {
+      const pt = Number((frame / activeSeqFps).toFixed(2));
+      setInPoint(pt);
+      if (outPoint !== null && outPoint <= pt) setOutPoint(null);
+      notify(`Marked In point at ${stamp(pt)}`);
+    },
+    onSetOutMark: (frame) => {
+      const pt = Number((frame / activeSeqFps).toFixed(2));
+      setOutPoint(pt);
+      if (inPoint !== null && inPoint >= pt) setInPoint(null);
+      notify(`Marked Out point at ${stamp(pt)}`);
+    },
+    onDelete: () => {
+      if (useTimelineStore.getState().selectedClipIds.length > 0) {
+        editingEngine.deleteSelectedOrIds(undefined, false);
+      } else {
+        deleteSelectedCue(false);
+      }
+    },
+    onRippleDelete: () => {
+      if (useTimelineStore.getState().selectedClipIds.length > 0) {
+        editingEngine.rippleDeleteClips();
+      } else {
+        deleteSelectedCue(true);
+      }
+    },
+    onFitZoom: (zoomVal) => {
+      setTimelineZoom(zoomVal);
+      notify("Timeline zoom fit to sequence (\\)");
+    },
+    onUndo: () => {
+      const h = useHistoryStore.getState();
+      if (h.canUndo) {
+        h.undo();
+      } else {
+        undo();
+      }
+    },
+    onRedo: () => {
+      const h = useHistoryStore.getState();
+      if (h.canRedo) {
+        h.redo();
+      } else {
+        redo();
+      }
+    },
+  };
+
+  const renderClipBody = useCallback((clip: TimelineClip) => {
+    if (clip.mediaType === "audio") {
+      return <WaveformRenderer clip={clip} apiBase={API_BASE} />;
+    }
+    if (
+      clip.mediaType === "video" ||
+      clip.mediaType === "image" ||
+      clip.mediaType === "nested_sequence"
+    ) {
+      return <ThumbnailStrip clip={clip} apiBase={API_BASE} />;
+    }
+    return null;
+  }, []);
+
+  const handleTimelineSeekFrame = useCallback((frame: number) => {
+    seekRef.current(frame / activeSeqFpsRef.current);
+  }, []);
+
+  const handleDragStartClip = useCallback(
+    (e: React.PointerEvent, clip: TimelineClip, mode: ClipDragMode) => {
+      const selectedIds = useTimelineStore.getState().selectedClipIds;
+      const isEdgeMode = mode !== "CLIP_MOVE";
+      const draggedClipIds = isEdgeMode
+        ? [clip.id]
+        : selectedIds.includes(clip.id) && selectedIds.length > 0
+          ? [clip.id, ...selectedIds.filter((id) => id !== clip.id)]
+          : [clip.id];
+      timelineDragController.attachPointerListeners(
+        {
+          type: mode,
+          draggedClipIds,
+          initialTrackId: clip.trackId,
+          initialFrame: clip.startFrame,
+        },
+        e,
+      );
+    },
+    [],
+  );
+
+  const handleOpenSubtitleStyle = useCallback(() => {
+    setWorkspaceTab("captions");
+  }, []);
+
+  const handleTogglePlayMonitor = useCallback(() => {
+    nleShortcutActionsRef.current?.onTogglePlay();
+  }, []);
+
+  const handleStepFrameMonitor = useCallback((delta: number) => {
+    pausePlaybackRef.current();
+    seekRef.current(currentTimeRef.current + delta / activeSeqFpsRef.current);
+  }, []);
+
+  useEffect(() => {
+    if (currentView !== "editor" || modal) return;
+    return registerGlobalNleShortcuts({
+      onTogglePlay: () => nleShortcutActionsRef.current?.onTogglePlay(),
+      onShuttle: (dir) => nleShortcutActionsRef.current?.onShuttle(dir),
+      onToggleSnap: (enabled) => nleShortcutActionsRef.current?.onToggleSnap(enabled),
+      onSetInMark: (frame) => nleShortcutActionsRef.current?.onSetInMark(frame),
+      onSetOutMark: (frame) => nleShortcutActionsRef.current?.onSetOutMark(frame),
+      onDelete: () => nleShortcutActionsRef.current?.onDelete(),
+      onRippleDelete: () => nleShortcutActionsRef.current?.onRippleDelete(),
+      onFitZoom: (zoomVal) => nleShortcutActionsRef.current?.onFitZoom(zoomVal),
+      onUndo: () => nleShortcutActionsRef.current?.onUndo(),
+      onRedo: () => nleShortcutActionsRef.current?.onRedo(),
+    });
+  }, [currentView, modal]);
+
   useEffect(() => {
     const keydown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
@@ -1895,7 +3759,7 @@ export default function App() {
         }
       }
       const mod = e.ctrlKey || e.metaKey;
-      // Global Ctrl/Cmd shortcuts that work even when not inside text fields
+      // App-level Ctrl/Cmd shortcuts (project/file/cue ops) that do not collide with NLE shortcuts
       if (!inField && mod) {
         const k = e.key.toLowerCase();
         if (k === "a") {
@@ -1919,16 +3783,6 @@ export default function App() {
           setShowNewProjectModal(true);
           return;
         }
-        if (k === "z" && !e.shiftKey) {
-          e.preventDefault();
-          undo();
-          return;
-        }
-        if ((k === "z" && e.shiftKey) || k === "y") {
-          e.preventDefault();
-          redo();
-          return;
-        }
         if (k === "k") {
           e.preventDefault();
           splitCueAtPlayhead();
@@ -1937,14 +3791,6 @@ export default function App() {
         if (k === "j") {
           e.preventDefault();
           mergeWithNextCue();
-          return;
-        }
-        if (k === "l") {
-          e.preventDefault();
-          setLoopEnabled((v) => {
-            notify(!v ? "Loop playback enabled (Ctrl+L)" : "Loop playback disabled");
-            return !v;
-          });
           return;
         }
         if (k === "x" && e.shiftKey) {
@@ -1964,7 +3810,7 @@ export default function App() {
           exportSrtFile();
           return;
         }
-        if (k === "m") {
+        if (k === "m" && !e.shiftKey) {
           e.preventDefault();
           if (!rendering) setModal("export");
           return;
@@ -1986,55 +3832,6 @@ export default function App() {
         return;
       }
 
-      // Transport & J-K-L Shuttle
-      if (e.code === "Space") {
-        e.preventDefault();
-        setShuttleRate(1);
-        if (time >= duration) seek(0);
-        setPlaying((p) => !p);
-        return;
-      }
-      if (e.key === "k" || e.key === "K") {
-        e.preventDefault();
-        if (e.shiftKey) {
-          seek(Math.max(0, time - 2));
-          setShuttleRate(1);
-          setPlaying(true);
-          notify("Play around playhead (-2s)");
-        } else {
-          setPlaying(false);
-          setShuttleRate(1);
-        }
-        return;
-      }
-      if (e.key === "l" || e.key === "L") {
-        e.preventDefault();
-        if (e.shiftKey) {
-          setShuttleRate(0.5);
-          setPlaying(true);
-        } else if (!playing || shuttleRate < 0) {
-          setShuttleRate(1);
-          if (time >= duration) seek(0);
-          setPlaying(true);
-        } else {
-          const speeds = [1, 1.5, 2, 4];
-          const nextIdx = Math.min(speeds.length - 1, speeds.indexOf(shuttleRate) + 1);
-          setShuttleRate(speeds[nextIdx] ?? 2);
-        }
-        return;
-      }
-      if (e.key === "j" || e.key === "J") {
-        e.preventDefault();
-        if (!playing || shuttleRate > 0) {
-          setShuttleRate(-1);
-          setPlaying(true);
-        } else {
-          const speeds = [-1, -2, -4];
-          const nextIdx = Math.min(speeds.length - 1, speeds.indexOf(shuttleRate) + 1);
-          setShuttleRate(speeds[nextIdx] ?? -2);
-        }
-        return;
-      }
       if (e.code === "Home") {
         e.preventDefault();
         seek(0);
@@ -2050,13 +3847,13 @@ export default function App() {
       if (e.code === "ArrowLeft") {
         e.preventDefault();
         setPlaying(false);
-        seek(time - (e.shiftKey ? 5 / 60 : 1 / 60));
+        seek(time - (e.shiftKey ? 5 : 1) / activeSeqFps);
         return;
       }
       if (e.code === "ArrowRight") {
         e.preventDefault();
         setPlaying(false);
-        seek(time + (e.shiftKey ? 5 / 60 : 1 / 60));
+        seek(time + (e.shiftKey ? 5 : 1) / activeSeqFps);
         return;
       }
       if (e.code === "ArrowUp") {
@@ -2079,44 +3876,9 @@ export default function App() {
         stepWord(1);
         return;
       }
-
-      // Sequence Editing (Razor, Insert, Delete, Ripple Delete, Extend)
-      if (e.key === "c" || e.key === "C") {
-        e.preventDefault();
-        splitCueAtPlayhead();
-        return;
-      }
-      if (e.key === "n" || e.key === "N") {
-        e.preventDefault();
-        insertCueAtPlayhead();
-        return;
-      }
-      if (e.code === "Delete" || e.code === "Backspace") {
-        e.preventDefault();
-        deleteSelectedCue(e.shiftKey);
-        return;
-      }
       if (e.key === "e" || e.key === "E") {
         e.preventDefault();
         extendCueToPlayhead();
-        return;
-      }
-
-      // In / Out Points, Snap & Timeline Zoom / Track Resizing (Premiere Pro shortcuts)
-      if (e.key === "i" || e.key === "I") {
-        e.preventDefault();
-        const pt = Number(time.toFixed(2));
-        setInPoint(pt);
-        if (outPoint !== null && outPoint <= pt) setOutPoint(null);
-        notify(`Marked In point at ${stamp(pt)}`);
-        return;
-      }
-      if (e.key === "o" || e.key === "O") {
-        e.preventDefault();
-        const pt = Number(time.toFixed(2));
-        setOutPoint(pt);
-        if (inPoint !== null && inPoint >= pt) setInPoint(null);
-        notify(`Marked Out point at ${stamp(pt)}`);
         return;
       }
       if (e.key === "s" || e.key === "S") {
@@ -2125,19 +3887,6 @@ export default function App() {
           notify(!v ? "Timeline snapping ON (S)" : "Timeline snapping OFF");
           return !v;
         });
-        return;
-      }
-      // Track Height Expansion / Collapse (Premiere Pro Shift/Ctrl/Alt + Plus/Minus)
-      if (e.shiftKey && (e.key === "=" || e.key === "+")) {
-        e.preventDefault();
-        resizeTracks(() => true, 12);
-        notify("Expanded all tracks height (Shift+=)");
-        return;
-      }
-      if (e.shiftKey && (e.key === "-" || e.key === "_")) {
-        e.preventDefault();
-        resizeTracks(() => true, -12);
-        notify("Collapsed all tracks height (Shift+-)");
         return;
       }
       if (mod && (e.key === "=" || e.key === "+")) {
@@ -2165,20 +3914,14 @@ export default function App() {
         return;
       }
       // Horizontal Timeline Zoom
-      if (e.key === "=" || e.key === "+") {
+      if ((e.key === "=" || e.key === "+") && !e.shiftKey) {
         e.preventDefault();
         setTimelineZoom((z) => Math.min(8, Number((z * 1.4).toFixed(2))));
         return;
       }
-      if (e.key === "-" || e.key === "_") {
+      if ((e.key === "-" || e.key === "_") && !e.shiftKey) {
         e.preventDefault();
         setTimelineZoom((z) => Math.max(1, Number((z / 1.4).toFixed(2))));
-        return;
-      }
-      if (e.key === "\\") {
-        e.preventDefault();
-        setTimelineZoom(1);
-        notify("Timeline zoom fit to sequence (\\)");
         return;
       }
 
@@ -2186,7 +3929,7 @@ export default function App() {
       if (e.key === "`" || e.key === "~") {
         e.preventDefault();
         if (document.fullscreenElement) void document.exitFullscreen();
-        else void previewRef.current?.requestFullscreen().catch(() => {});
+        else void (canvasAreaRef.current || previewRef.current)?.requestFullscreen().catch(() => {});
         return;
       }
       if (e.key === "t" || e.key === "T" || e.code === "Enter") {
@@ -2198,11 +3941,6 @@ export default function App() {
         }
         return;
       }
-      if (e.key === "m" || e.key === "M") {
-        e.preventDefault();
-        setMuted((v) => !v);
-        return;
-      }
       if (e.key === "?") {
         e.preventDefault();
         setModal("help");
@@ -2211,11 +3949,56 @@ export default function App() {
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
   });
+  const syncAiDimensionsToActiveSequence = (nextAi: AISettingsConfig) => {
+    const seqStore = useSequenceStore.getState();
+    const activeId = seqStore.activeSequenceId;
+    const width = Math.max(16, Math.round(nextAi.seqWidth || 1080));
+    const height = Math.max(16, Math.round(nextAi.seqHeight || 1920));
+    const fps = Math.max(1, Math.round(nextAi.fps || 30));
+    const aspectRatio =
+      nextAi.seqAspect === "16:9" ||
+      nextAi.seqAspect === "1:1" ||
+      nextAi.seqAspect === "9:16"
+        ? nextAi.seqAspect
+        : "custom";
+    seqStore.updateSequenceConfig(activeId, {
+      width,
+      height,
+      aspectRatio,
+      fps,
+    });
+  };
   const updateAISetting = <K extends keyof AISettingsConfig>(
     key: K,
     value: AISettingsConfig[K],
   ) => {
-    setAiSettings((prev) => ({ ...prev, [key]: value }));
+    setAiSettings((prev) => {
+      const next = { ...prev, [key]: value };
+      if (
+        key === "seqWidth" ||
+        key === "seqHeight" ||
+        key === "seqAspect" ||
+        key === "fps"
+      ) {
+        queueMicrotask(() => syncAiDimensionsToActiveSequence(next));
+      }
+      return next;
+    });
+    setHasUnsavedChanges(true);
+  };
+  const batchUpdateAISettings = (updates: Partial<AISettingsConfig>) => {
+    setAiSettings((prev) => {
+      const next = { ...prev, ...updates };
+      if (
+        "seqWidth" in updates ||
+        "seqHeight" in updates ||
+        "seqAspect" in updates ||
+        "fps" in updates
+      ) {
+        queueMicrotask(() => syncAiDimensionsToActiveSequence(next));
+      }
+      return next;
+    });
     setHasUnsavedChanges(true);
   };
   const updateCaptionLayout = (nextWordsPerLine: number, nextMaxLines: number) => {
@@ -2442,17 +4225,610 @@ export default function App() {
   };
   const uploadAudio = (file?: File) => {
     if (!file) return;
-    if (!/\.(wav|mp3|m4a|ogg)$/i.test(file.name))
-      return notify("Please choose a WAV, MP3, M4A, or OGG audio file.");
+    if (!/\.(wav|mp3|m4a|ogg|aac|flac|mp4|mov|mkv|webm)$/i.test(file.name))
+      return notify("Please choose a Video (.MP4, .MOV, .MKV, .WEBM) or Audio (.WAV, .MP3, .M4A, .OGG) file.");
+    const isVid = /\.(mp4|mov|mkv|webm)$/i.test(file.name);
+    let resolvedNativePath: string | null = null;
+    try {
+      resolvedNativePath =
+        window.electronAPI?.getPathForFile?.(file) ||
+        (file as File & { path?: string }).path ||
+        null;
+    } catch {
+      resolvedNativePath = (file as File & { path?: string }).path || null;
+    }
     setPlaying(false);
     setAudioDuration(0);
+    setSpeakerSourcePath(resolvedNativePath || null);
     setAudioFile(file);
+    setCutDownloadUrl("");
+    setKeyedDownloadUrl("");
+    setTransparentDownloadUrl("");
     setVoiceClipRange({ start: 0, end: 15 });
-    notify("Audio loaded onto Track A1! Click '✨ Auto-Transcribe & Direct' to generate captions.");
+    if (isVid) {
+      setAiSettings((prev) => ({
+        ...prev,
+        enableSpeakerVideo: true,
+        foregroundCacheId: null,
+      }));
+      notify("🎥 Speaker Video loaded (1080×1920 9:16)! Ready for Step 2: Green Screen Removal.");
+    } else {
+      notify("🎙️ Audio loaded onto Track A1! Ready for manual editing, Cut Silences, or transcription.");
+    }
+  };
+  const cutSilenceMedia = async () => {
+    if (!audioFile) {
+      notify("Upload a Speaker Video (.mp4/.mov) or Audio file first to cut silences.");
+      audioInput.current?.click();
+      return;
+    }
+    setCuttingSilence(true);
+    notify(`✂️ Cutting silences below ${silenceNoiseDb} dB (> ${minSilenceSec}s)...`);
+    try {
+      const form = new FormData();
+      form.append("media_file", audioFile);
+      form.append("cues", JSON.stringify(cues));
+      form.append("noise_db", String(silenceNoiseDb));
+      form.append("min_silence_duration", String(minSilenceSec));
+      form.append("padding_ms", "75");
+      const resp = await fetch(`${API_BASE}/api/cut-silence`, {
+        method: "POST",
+        body: form,
+      });
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.detail || `Smart Cut failed (${resp.status})`);
+      }
+      const data = (await resp.json()) as {
+        segments_count: number;
+        original_duration: number;
+        cut_duration: number;
+        saved_seconds: number;
+        download_url?: string;
+        cues: Cue[];
+      };
+      if (data.cues && data.cues.length > 0) {
+        recordSnapshot();
+        setCues(data.cues);
+      }
+      if (data.download_url) {
+        const dlUrl = `${API_BASE}${data.download_url}`;
+        setCutDownloadUrl(dlUrl);
+        const mediaResp = await fetch(dlUrl);
+        if (mediaResp.ok) {
+          const blob = await mediaResp.blob();
+          const ext = data.download_url.split(".").pop() || "mp4";
+          const cutFile = new File(
+            [blob],
+            `${audioFile.name.replace(/\.[^.]+$/, "")}_smartcut.${ext}`,
+            { type: blob.type || audioFile.type },
+          );
+          setAudioFile(cutFile);
+        }
+      }
+      seek(0);
+      notify(
+        `✂️ Cut complete! Removed ${data.saved_seconds.toFixed(1)}s of silence (${data.original_duration.toFixed(1)}s → ${data.cut_duration.toFixed(1)}s).`,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Smart Silence Cut failed.");
+    } finally {
+      setCuttingSilence(false);
+    }
+  };
+  const cancelAllAiMatteJobs = useCallback(() => {
+    aiMatteControllersRef.current.forEach((entry) => {
+      entry.abort.abort();
+      if (entry.jobId) {
+        void fetch(`${API_BASE}/api/jobs/${entry.jobId}/cancel`, {
+          method: "POST",
+        }).catch(() => {});
+      }
+    });
+    aiMatteControllersRef.current.clear();
+  }, []);
+
+  useEffect(() => cancelAllAiMatteJobs, [cancelAllAiMatteJobs]);
+
+  const cancelAiMatteForClip = async (targetClipId?: string) => {
+    const tl = useTimelineStore.getState();
+    const speakerTrackIds = new Set(
+      tl.tracks.filter((t) => t.kind === "speaker").map((t) => t.id),
+    );
+    const clip =
+      (targetClipId ? tl.clips.find((c) => c.id === targetClipId) : undefined) ||
+      tl.clips.find(
+        (c) =>
+          speakerTrackIds.has(c.trackId) &&
+          c.mediaType === "video" &&
+          (c.matteStatus === "processing" || c.matteStatus === "queued"),
+      );
+    if (!clip) return;
+
+    const active = aiMatteControllersRef.current.get(clip.id);
+    if (active) {
+      active.abort.abort();
+      aiMatteControllersRef.current.delete(clip.id);
+    }
+    const jobId = active?.jobId || clip.matteJobId;
+    if (jobId) {
+      await fetch(`${API_BASE}/api/jobs/${jobId}/cancel`, {
+        method: "POST",
+      }).catch(() => {});
+    }
+
+    editingEngine.setClipKeyingProperties(
+      [clip.id],
+      {
+        matteStatus: clip.matteCacheKey ? "ready" : "idle",
+        matteProgress: clip.matteCacheKey ? 1 : 0,
+        matteJobId: undefined,
+      },
+      { skipHistory: true },
+    );
+    notify("AI background matte generation cancelled.");
+  };
+
+  const requestAiMatteForClip = async (
+    targetClipId?: string,
+    options?: { quality?: "fast" | "balanced" | "high"; force?: boolean },
+  ) => {
+    const tl = useTimelineStore.getState();
+    const speakerTrackIds = new Set(
+      tl.tracks.filter((t) => t.kind === "speaker").map((t) => t.id),
+    );
+    const speakerClips = tl.clips.filter(
+      (c) => speakerTrackIds.has(c.trackId) && c.mediaType === "video",
+    );
+    const targetClip =
+      (targetClipId
+        ? speakerClips.find((c) => c.id === targetClipId)
+        : undefined) ||
+      speakerClips.find((c) => tl.selectedClipIds.includes(c.id)) ||
+      speakerClips[0];
+
+    if (!targetClip) {
+      notify("Upload or select a Speaker Video clip first to remove background with AI.");
+      audioInput.current?.click();
+      return;
+    }
+
+    const track = tl.tracks.find((t) => t.id === targetClip.trackId);
+    if (track?.locked) {
+      notify("Speaker track is locked.");
+      return;
+    }
+
+    const force = Boolean(options?.force);
+    const rawQuality = options?.quality || aiSettings.gsQualityMode || "balanced";
+    const quality: "fast" | "balanced" | "high" =
+      rawQuality === "fast" || rawQuality === "balanced" || rawQuality === "high"
+        ? rawQuality
+        : "balanced";
+
+    if (
+      !force &&
+      !options?.quality &&
+      targetClip.matteCacheKey &&
+      targetClip.matteUrl
+    ) {
+      editingEngine.setClipKeyingProperties(
+        [targetClip.id],
+        { keyMode: "ai", matteStatus: "ready", matteProgress: 1 },
+        { description: "Remove background (AI)" },
+      );
+      setBypassComposite(false);
+      setAiSettings((prev) => ({
+        ...prev,
+        enableSpeakerVideo: true,
+        gsPreviewMode:
+          prev.gsPreviewMode === "original" ||
+          (!bgClips.length && (!prev.studioTheme || prev.studioTheme === "none"))
+            ? "extracted_alpha"
+            : prev.gsPreviewMode || "composite",
+      }));
+      notify("🧠 Switched clip to cached AI Matte (RVM).");
+      return;
+    }
+
+    const existingController = aiMatteControllersRef.current.get(targetClip.id);
+    if (existingController) {
+      existingController.abort.abort();
+      aiMatteControllersRef.current.delete(targetClip.id);
+    }
+
+    const abortController = new AbortController();
+    aiMatteControllersRef.current.set(targetClip.id, { abort: abortController });
+
+    editingEngine.setClipKeyingProperties(
+      [targetClip.id],
+      {
+        matteStatus: "queued",
+        matteProgress: 0,
+        matteError: undefined,
+      },
+      { skipHistory: true },
+    );
+
+    try {
+      const candidatePath =
+        targetClip.assetPath || speakerSourcePath || "";
+      const hasDiskPath =
+        Boolean(candidatePath) &&
+        (/^[a-zA-Z]:[\\/]/.test(candidatePath) ||
+          candidatePath.startsWith("/") ||
+          candidatePath.startsWith("\\\\"));
+
+      let startResp: Response;
+      if (hasDiskPath) {
+        startResp = await fetch(`${API_BASE}/api/matte`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            media_path: candidatePath,
+            quality,
+            force,
+          }),
+          signal: abortController.signal,
+        });
+      } else if (audioFile && /\.(mp4|mov|mkv|webm)$/i.test(audioFile.name)) {
+        const form = new FormData();
+        form.append("media_file", audioFile);
+        form.append("quality", quality);
+        form.append("force", String(force));
+        startResp = await fetch(`${API_BASE}/api/matte`, {
+          method: "POST",
+          body: form,
+          signal: abortController.signal,
+        });
+      } else {
+        throw new Error(
+          "No readable video file or disk path available for AI Matte generation.",
+        );
+      }
+
+      if (!startResp.ok) {
+        const errData = await startResp.json().catch(() => ({}));
+        throw new Error(
+          errData.detail || `AI Matte request failed (${startResp.status})`,
+        );
+      }
+
+      type MatteJobPayload = {
+        job_id: string;
+        state: string;
+        progress?: number;
+        message?: string;
+        cache_key?: string;
+        matte_url?: string;
+        cached?: boolean;
+        error?: string;
+        meta?: {
+          cache_key?: string;
+          matte_url?: string;
+          matte_path?: string;
+        };
+      };
+
+      let jobData = (await startResp.json()) as MatteJobPayload;
+      const entry = aiMatteControllersRef.current.get(targetClip.id);
+      if (entry) entry.jobId = jobData.job_id;
+
+      if (jobData.state !== "completed" && jobData.state !== "failed") {
+        editingEngine.setClipKeyingProperties(
+          [targetClip.id],
+          {
+            matteStatus: "processing",
+            matteJobId: jobData.job_id,
+            matteProgress: jobData.progress ?? 0.01,
+          },
+          { skipHistory: true },
+        );
+      }
+
+      while (
+        jobData.state !== "completed" &&
+        jobData.state !== "failed" &&
+        !abortController.signal.aborted
+      ) {
+        await new Promise<void>((resolve, reject) => {
+          const timer = window.setTimeout(resolve, 150);
+          abortController.signal.addEventListener(
+            "abort",
+            () => {
+              window.clearTimeout(timer);
+              reject(new DOMException("Aborted", "AbortError"));
+            },
+            { once: true },
+          );
+        });
+        const pollResp = await fetch(
+          `${API_BASE}/api/jobs/${jobData.job_id}`,
+          { signal: abortController.signal },
+        );
+        if (!pollResp.ok) {
+          throw new Error(`Failed to poll AI Matte job (${pollResp.status})`);
+        }
+        jobData = (await pollResp.json()) as MatteJobPayload;
+        if (jobData.state !== "completed" && jobData.state !== "failed") {
+          editingEngine.setClipKeyingProperties(
+            [targetClip.id],
+            {
+              matteStatus: "processing",
+              matteProgress: jobData.progress ?? 0,
+            },
+            { skipHistory: true },
+          );
+        }
+      }
+
+      if (abortController.signal.aborted) return;
+
+      if (jobData.state === "failed") {
+        throw new Error(jobData.error || jobData.message || "AI Matte failed.");
+      }
+
+      const resolvedKey =
+        jobData.cache_key || jobData.meta?.cache_key || undefined;
+      const resolvedUrl =
+        jobData.matte_url ||
+        jobData.meta?.matte_url ||
+        (resolvedKey ? `/api/media/matte/${resolvedKey}.mp4` : undefined);
+
+      editingEngine.setClipKeyingProperties(
+        [targetClip.id],
+        {
+          keyMode: "ai",
+          matteCacheKey: resolvedKey,
+          matteUrl: resolvedUrl,
+          matteStatus: "ready",
+          matteProgress: 1,
+          matteJobId: undefined,
+          matteError: undefined,
+        },
+        { description: "Remove background (AI)" },
+      );
+
+      setBypassComposite(false);
+      setAiSettings((prev) => ({
+        ...prev,
+        enableSpeakerVideo: true,
+        gsPreviewMode:
+          prev.gsPreviewMode === "original" ||
+          (!bgClips.length && (!prev.studioTheme || prev.studioTheme === "none"))
+            ? "extracted_alpha"
+            : prev.gsPreviewMode || "composite",
+      }));
+      notify(
+        jobData.cached
+          ? "🧠 AI Matte ready (loaded from cache)!"
+          : "🧠 Background removed with offline AI Matte (RVM)!",
+      );
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
+      const message =
+        err instanceof Error ? err.message : "AI Matte extraction failed.";
+      editingEngine.setClipKeyingProperties(
+        [targetClip.id],
+        {
+          matteStatus: "error",
+          matteJobId: undefined,
+          matteError: message,
+        },
+        { skipHistory: true },
+      );
+      notify(message);
+    } finally {
+      const current = aiMatteControllersRef.current.get(targetClip.id);
+      if (current?.abort === abortController) {
+        aiMatteControllersRef.current.delete(targetClip.id);
+      }
+    }
+  };
+
+  const extractGreenScreenOnlyNow = async () => {
+    if (!audioFile || !/\.(mp4|mov|mkv|webm)$/i.test(audioFile.name)) {
+      notify("Upload a Speaker Video (.mp4, .mov, .mkv, .webm) first to extract green screen.");
+      audioInput.current?.click();
+      return;
+    }
+    setExtractingAlphaOnly(true);
+    notify("💎 Step 2: Extracting clean transparent foreground subject (RGBA .MOV Alpha)...");
+    try {
+      const form = new FormData();
+      form.append("media_file", audioFile);
+      form.append("key_color", chromaKeyColor);
+      form.append("similarity", String(chromaSimilarity));
+      form.append("blend", String(aiSettings.chromaBlend ?? 0.05));
+      form.append("despill_mix", String(aiSettings.chromaSpill ?? 0.85));
+      form.append("edge_choke", String(aiSettings.chromaChoke ?? 18));
+      form.append("edge_blur", String(aiSettings.chromaBlur ?? 0.6));
+      form.append("denoise", String(aiSettings.chromaDenoise ?? 1.5));
+      form.append("quality_mode", String(aiSettings.gsQualityMode || "high"));
+      const tlState = useTimelineStore.getState();
+      const speakerTrackIds = new Set(
+        tlState.tracks.filter((t) => t.kind === "speaker").map((t) => t.id),
+      );
+      const activeSpk =
+        tlState.clips.find(
+          (c) =>
+            speakerTrackIds.has(c.trackId) &&
+            c.mediaType === "video" &&
+            tlState.selectedClipIds.includes(c.id),
+        ) ||
+        tlState.clips.find(
+          (c) => speakerTrackIds.has(c.trackId) && c.mediaType === "video",
+        );
+      if (activeSpk?.keyMode === "ai" && (activeSpk.matteCacheKey || activeSpk.matteUrl)) {
+        form.append("key_mode", "ai");
+        if (activeSpk.matteCacheKey) {
+          form.append("matte_cache_key", activeSpk.matteCacheKey);
+        }
+        if (activeSpk.aiEdgeRefine !== undefined) {
+          form.append("ai_edge_refine", String(activeSpk.aiEdgeRefine));
+        }
+        if (activeSpk.aiFeather !== undefined) {
+          form.append("ai_feather", String(activeSpk.aiFeather));
+        }
+      }
+      const resp = await fetch(`${API_BASE}/api/extract-greenscreen`, {
+        method: "POST",
+        body: form,
+      });
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.detail || `Transparent extraction failed (${resp.status})`);
+      }
+      const data = (await resp.json()) as {
+        foreground_id?: string;
+        download_url?: string;
+        key_color_used?: string;
+      };
+      setBypassComposite(false);
+      setAiSettings((prev) => ({
+        ...prev,
+        enableSpeakerVideo: true,
+        enableChromaKey: true,
+        gsPreviewMode: "extracted_alpha",
+        foregroundCacheId: data.foreground_id || null,
+      }));
+      if (data.download_url) {
+        setTransparentDownloadUrl(data.download_url);
+      }
+      notify(
+        `💎 Green Screen removed! Subject extracted with transparent alpha (Key ${data.key_color_used || "#00FF00"}) & cached for reuse.`,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Transparent green-screen extraction failed.");
+    } finally {
+      setExtractingAlphaOnly(false);
+    }
+  };
+  const removeGreenScreenNow = async () => {
+    if (!audioFile || !/\.(mp4|mov|mkv|webm)$/i.test(audioFile.name)) {
+      notify("Upload a Speaker Video (.mp4, .mov, .mkv, .webm) first to render scene composite.");
+      audioInput.current?.click();
+      return;
+    }
+    setRemovingGreenScreen(true);
+    const theme =
+      aiSettings.studioTheme && aiSettings.studioTheme !== "none"
+        ? aiSettings.studioTheme
+        : "room_teal_slats";
+    notify(
+      aiSettings.foregroundCacheId
+        ? `🎬 Compositing cached transparent subject over ${theme.replace("_", " ")} (without re-keying)...`
+        : `🟩 Keying green screen & compositing over ${theme.replace("_", " ")}...`,
+    );
+    try {
+      const form = new FormData();
+      form.append("media_file", audioFile);
+      if (aiSettings.foregroundCacheId) {
+        form.append("foreground_id", aiSettings.foregroundCacheId);
+      }
+      form.append("studio_theme", theme);
+      form.append("key_color", chromaKeyColor);
+      form.append("similarity", String(chromaSimilarity));
+      form.append("blend", String(aiSettings.chromaBlend ?? 0.05));
+      form.append("despill_mix", String(aiSettings.chromaSpill ?? 0.85));
+      form.append("edge_choke", String(aiSettings.chromaChoke ?? 18));
+      form.append("edge_blur", String(aiSettings.chromaBlur ?? 0.6));
+      form.append("denoise", String(aiSettings.chromaDenoise ?? 1.5));
+      form.append("quality_mode", String(aiSettings.gsQualityMode || "high"));
+      form.append("bg_blur", String(aiSettings.bgBlur ?? 8));
+      form.append("bg_depth_blur", String(aiSettings.bgDepthBlur ?? 0));
+      form.append("bg_dim", String(aiSettings.bgDim ?? -8));
+      form.append("bg_brightness", String(aiSettings.bgBrightness ?? 0));
+      form.append("bg_contrast", String(aiSettings.bgContrast ?? 0));
+      form.append("bg_saturation", String(aiSettings.bgSaturation ?? 0));
+      form.append("bg_warmth", String(aiSettings.bgWarmth ?? 0));
+      form.append("bg_tint", String(aiSettings.bgTint ?? 0));
+      form.append("bg_highlights", String(aiSettings.bgHighlights ?? 0));
+      form.append("bg_shadows", String(aiSettings.bgShadows ?? 0));
+      form.append("bg_scale", String(aiSettings.bgScale ?? 1.0));
+      form.append("bg_pan_x", String(aiSettings.bgPanX ?? 0));
+      form.append("bg_pan_y", String(aiSettings.bgPanY ?? 0));
+      form.append("bg_rotation", String(aiSettings.bgRotation ?? 0));
+      form.append("bg_fit_mode", String(aiSettings.bgFitMode ?? "fill"));
+      form.append("bg_vignette", String(aiSettings.bgVignette ?? 15));
+      form.append("bg_color_grading", String(aiSettings.bgColorGrading ?? "none"));
+      form.append("bg_cinematic_lighting", String(aiSettings.bgCinematicLighting ?? 0));
+      form.append("bg_film_grain", String(aiSettings.bgFilmGrain ?? 0));
+      form.append("enable_speaker_shadow", String(aiSettings.enableSpeakerShadow ?? true));
+      form.append("fg_brightness", String(aiSettings.fgBrightness ?? 0));
+      form.append("fg_contrast", String(aiSettings.fgContrast ?? 0));
+      form.append("fg_exposure", String(aiSettings.fgExposure ?? 0));
+      form.append("fg_saturation", String(aiSettings.fgSaturation ?? 0));
+      form.append("fg_temperature", String(aiSettings.fgTemperature ?? 0));
+      form.append("fg_tint", String(aiSettings.fgTint ?? 0));
+      form.append("fg_highlights", String(aiSettings.fgHighlights ?? 0));
+      form.append("fg_shadows", String(aiSettings.fgShadows ?? 0));
+      form.append("fg_depth_contrast", String(aiSettings.fgDepthContrast ?? 0));
+      form.append("fg_shadow_opacity", String(aiSettings.fgShadowOpacity ?? 35));
+      form.append("fg_shadow_blur", String(aiSettings.fgShadowBlur ?? 18));
+      form.append("bg_fit_color", String(aiSettings.bgFitColor || "#0A0C12"));
+      form.append("bg_crop_top", String(aiSettings.bgCropTop ?? 0));
+      form.append("bg_crop_bottom", String(aiSettings.bgCropBottom ?? 0));
+      form.append("bg_crop_left", String(aiSettings.bgCropLeft ?? 0));
+      form.append("bg_crop_right", String(aiSettings.bgCropRight ?? 0));
+      form.append("fg_vibrance", String(aiSettings.fgVibrance ?? 0));
+      form.append("fg_skin_preserve", String(aiSettings.fgSkinPreserve ?? 80));
+      form.append("fg_highlight_color", String(aiSettings.fgHighlightColor || "#FFFFFF"));
+      form.append("fg_shadow_color", String(aiSettings.fgShadowColor || "#000000"));
+      form.append("fg_split_tone", String(aiSettings.fgSplitTone ?? 0));
+      form.append("fg_scale", String(aiSettings.fgScale ?? 1.0));
+      form.append("fg_pos_x", String(aiSettings.fgPosX ?? 0));
+      form.append("fg_pos_y", String(aiSettings.fgPosY ?? 0));
+      form.append("fg_rotation", String(aiSettings.fgRotation ?? 0));
+      form.append("fg_shadow_angle", String(aiSettings.fgShadowAngle ?? 115));
+      form.append("fg_shadow_distance", String(aiSettings.fgShadowDistance ?? 12));
+      form.append("fg_ambient_hex", String(aiSettings.fgAmbientHex || "#247A84"));
+      form.append("fg_ambient_intensity", String(aiSettings.fgAmbientIntensity ?? 18));
+      form.append("fg_light_spill", String(aiSettings.fgLightSpill ?? 0));
+      form.append("fg_atmosphere", String(aiSettings.fgAtmosphere ?? 0));
+      form.append("width", String(aiSettings.seqWidth || 1080));
+      form.append("height", String(aiSettings.seqHeight || 1920));
+      const resp = await fetch(`${API_BASE}/api/remove-greenscreen`, {
+        method: "POST",
+        body: form,
+      });
+      if (!resp.ok) {
+        const errData = await resp.json().catch(() => ({}));
+        throw new Error(errData.detail || `Scene compositing failed (${resp.status})`);
+      }
+      const data = (await resp.json()) as {
+        download_url?: string;
+        key_color_used?: string;
+        studio_theme?: string;
+        reused_cached_foreground?: boolean;
+      };
+      if (data.download_url) {
+        setKeyedDownloadUrl(data.download_url);
+      }
+      // Keep original audioFile non-destructive so user can swap backgrounds at any time without re-uploading!
+      setBypassComposite(false);
+      setAiSettings((prev) => ({
+        ...prev,
+        enableSpeakerVideo: true,
+        enableChromaKey: true,
+        gsPreviewMode: "composite",
+      }));
+      notify(
+        `🎬 Scene Composite rendered (${data.reused_cached_foreground ? "reused cached transparent foreground" : `Key ${data.key_color_used || "#00FF00"}`})! Click Download to save .MP4.`,
+      );
+    } catch (err) {
+      notify(err instanceof Error ? err.message : "Scene compositing failed.");
+    } finally {
+      setRemovingGreenScreen(false);
+    }
   };
   const removeAudioFromSequence = () => {
+    cancelAllAiMatteJobs();
     setPlaying(false);
     setAudioFile(null);
+    setSpeakerSourcePath(null);
     setAudioUrl("");
     setAudioDuration(0);
     setVoiceClipRange({ start: 0, end: 0 });
@@ -2551,6 +4927,414 @@ export default function App() {
     setSelectedTrackLayer(sfxTrackId);
     playSfxPreview(defaultSfx, aiSettings.sfxVolumeDb);
     notify(`Added SFX "${defaultSfx.toUpperCase()}" on Track ${sTag}`);
+  };
+
+  // ------------------------------------------------------------------------
+  // Background Track (V2), Overlay Track (V3) & Music Track (A2) Timeline Integration
+  // ------------------------------------------------------------------------
+  const resolveBackgroundPreviewUrl = (themeId: string): string => {
+    const matched = backgrounds.find((b) => b.id === themeId);
+    if (matched) {
+      const raw = matched.video_url || matched.preview_url;
+      return raw.startsWith("http") ? raw : `${API_BASE}${raw}`;
+    }
+    if (themeId.startsWith("file:")) return `${API_BASE}/api/backgrounds/file/${themeId.slice(5)}`;
+    if (themeId.startsWith("room_")) return `${API_BASE}/api/backgrounds/file/${themeId}.jpg`;
+    return `${API_BASE}/api/backgrounds/procedural/${themeId}.png`;
+  };
+  const resolveBackgroundLabel = (themeId: string): string => {
+    const matched = backgrounds.find((b) => b.id === themeId);
+    if (matched && matched.label) return matched.label;
+    return themeId.replace("room_", "").replace("file:", "").replace(/_/g, " ");
+  };
+
+  // Auto-synchronize selected/generated background into Background Track (V2)
+  useEffect(() => {
+    const activeTheme = aiSettings.studioTheme || "room_teal_slats";
+    if (activeTheme === "none") return;
+    const bgTrackId = resolveTrackId("background") || "trk_v_background";
+    const vStart = voiceClipRange.start || 0;
+    const vEnd =
+      voiceClipRange.end > voiceClipRange.start
+        ? voiceClipRange.end
+        : Math.max(audioDuration, contentDuration, 10);
+    const label = resolveBackgroundLabel(activeTheme);
+    const previewUrl = resolveBackgroundPreviewUrl(activeTheme);
+
+    setBgClips((prev) => {
+      if (prev.length === 0) {
+        return [
+          {
+            id: `bg_clip_${Date.now().toString(36)}`,
+            theme_id: activeTheme,
+            label,
+            preview_url: previewUrl,
+            start: vStart,
+            end: Number(vEnd.toFixed(2)),
+            track_id: bgTrackId,
+            fit_mode: aiSettings.bgFitMode || "fill",
+            scale: aiSettings.bgScale ?? 1.0,
+            pan_x: aiSettings.bgPanX ?? 0,
+            pan_y: aiSettings.bgPanY ?? 0,
+            rotation: aiSettings.bgRotation ?? 0,
+            blur: aiSettings.bgBlur ?? 8,
+            brightness: aiSettings.bgBrightness ?? 0,
+            contrast: aiSettings.bgContrast ?? 0,
+          },
+        ];
+      }
+      // Replace target clip (selected clip or primary clip) without losing its timeline position!
+      const targetIdx = selectedBgClipId
+        ? Math.max(0, prev.findIndex((c) => c.id === selectedBgClipId))
+        : 0;
+      return prev.map((clip, idx) => {
+        if (idx !== targetIdx) return clip;
+        const shouldExtendEnd =
+          prev.length === 1 && Math.abs(clip.end - vEnd) > 0.5 && clip.start === 0;
+        return {
+          ...clip,
+          theme_id: activeTheme,
+          label,
+          preview_url: previewUrl,
+          end: shouldExtendEnd ? Number(vEnd.toFixed(2)) : clip.end,
+          fit_mode: aiSettings.bgFitMode || clip.fit_mode || "fill",
+          scale: aiSettings.bgScale ?? clip.scale ?? 1.0,
+          pan_x: aiSettings.bgPanX ?? clip.pan_x ?? 0,
+          pan_y: aiSettings.bgPanY ?? clip.pan_y ?? 0,
+          rotation: aiSettings.bgRotation ?? clip.rotation ?? 0,
+          blur: aiSettings.bgBlur ?? clip.blur ?? 8,
+          brightness: aiSettings.bgBrightness ?? clip.brightness ?? 0,
+          contrast: aiSettings.bgContrast ?? clip.contrast ?? 0,
+        };
+      });
+    });
+  }, [
+    aiSettings.studioTheme,
+    aiSettings.bgFitMode,
+    aiSettings.bgScale,
+    aiSettings.bgPanX,
+    aiSettings.bgPanY,
+    aiSettings.bgRotation,
+    aiSettings.bgBlur,
+    aiSettings.bgBrightness,
+    aiSettings.bgContrast,
+    voiceClipRange.start,
+    voiceClipRange.end,
+    audioDuration,
+    backgrounds,
+  ]);
+
+  const addBackgroundClipAtPlayhead = () => {
+    const activeTheme =
+      aiSettings.studioTheme && aiSettings.studioTheme !== "none"
+        ? aiSettings.studioTheme
+        : "room_teal_slats";
+    const bgTrackId = ensureTrack("background", selectedTrackLayer);
+    const start = Number(time.toFixed(2));
+    const end = Number(Math.max(start + 4.0, Math.min(duration, start + 6.0)).toFixed(2));
+    const newClip: BackgroundClipItem = {
+      id: `bg_clip_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      theme_id: activeTheme,
+      label: resolveBackgroundLabel(activeTheme),
+      preview_url: resolveBackgroundPreviewUrl(activeTheme),
+      start,
+      end,
+      track_id: bgTrackId,
+      fit_mode: aiSettings.bgFitMode || "fill",
+      scale: aiSettings.bgScale ?? 1.0,
+      pan_x: aiSettings.bgPanX ?? 0,
+      pan_y: aiSettings.bgPanY ?? 0,
+      rotation: aiSettings.bgRotation ?? 0,
+      blur: aiSettings.bgBlur ?? 8,
+      brightness: aiSettings.bgBrightness ?? 0,
+      contrast: aiSettings.bgContrast ?? 0,
+    };
+    recordSnapshot();
+    setBgClips((prev) => [...prev, newClip]);
+    setSelectedBgClipId(newClip.id);
+    setSelectedTrackLayer(bgTrackId);
+    setHasUnsavedChanges(true);
+    notify(`🏠 Added Background clip "${newClip.label}" on Track V2 (${stamp(start)} → ${stamp(end)})`);
+  };
+
+  const splitBackgroundClipAtPlayhead = (clipId?: string) => {
+    const target =
+      (clipId ? bgClips.find((c) => c.id === clipId) : null) ||
+      bgClips.find((c) => time > c.start + 0.15 && time < c.end - 0.15);
+    if (!target) {
+      notify("Move playhead inside a Background clip on V2 to split.");
+      return;
+    }
+    const cut = Number(time.toFixed(2));
+    recordSnapshot();
+    const secondHalf: BackgroundClipItem = {
+      ...target,
+      id: `bg_clip_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      start: cut,
+    };
+    setBgClips((prev) =>
+      prev.flatMap((c) => (c.id === target.id ? [{ ...c, end: cut }, secondHalf] : [c])),
+    );
+    setSelectedBgClipId(secondHalf.id);
+    setHasUnsavedChanges(true);
+    notify(`✂️ Split Background clip at ${stamp(cut)}`);
+  };
+
+  const uploadOverlayAsset = async (file?: File) => {
+    if (!file) return;
+    const ovTrackId = ensureTrack("overlay", selectedTrackLayer);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("kind", "overlay");
+      const resp = await fetch(`${API_BASE}/api/timeline-assets/upload`, {
+        method: "POST",
+        body: form,
+      });
+      let assetUrl = URL.createObjectURL(file);
+      let assetPath = file.name;
+      if (resp.ok) {
+        const data = (await resp.json()) as { preview_url: string; filename: string };
+        assetUrl = `${API_BASE}${data.preview_url}`;
+        assetPath = data.filename;
+      }
+      const start = Number(time.toFixed(2));
+      const end = Number(Math.min(duration, Math.max(start + 3.5, duration * 0.5)).toFixed(2));
+      const newOv: OverlayClipItem = {
+        id: `ov_${Date.now().toString(36)}`,
+        label: file.name.replace(/\.[^.]+$/, ""),
+        asset_url: assetUrl,
+        asset_path: assetPath,
+        start,
+        end,
+        x: 82,
+        y: 16,
+        scale: 0.35,
+        opacity: 1.0,
+        track_id: ovTrackId,
+      };
+      recordSnapshot();
+      setOverlayClips((prev) => [...prev, newOv]);
+      setSelectedOverlayClipId(newOv.id);
+      setSelectedTrackLayer(ovTrackId);
+      setHasUnsavedChanges(true);
+      notify(`🖼️ Added Overlay "${newOv.label}" to Overlay Track (V3)`);
+    } catch {
+      notify("Failed to upload overlay graphic.");
+    }
+  };
+
+  const uploadMusicAsset = async (file?: File) => {
+    if (!file) return;
+    const musTrackId = ensureTrack("music", selectedTrackLayer);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      form.append("kind", "music");
+      const resp = await fetch(`${API_BASE}/api/timeline-assets/upload`, {
+        method: "POST",
+        body: form,
+      });
+      let assetUrl = URL.createObjectURL(file);
+      let assetPath = file.name;
+      if (resp.ok) {
+        const data = (await resp.json()) as { preview_url: string; filename: string };
+        assetUrl = `${API_BASE}${data.preview_url}`;
+        assetPath = data.filename;
+      }
+      const start = 0;
+      const end = Number(Math.max(audioDuration, contentDuration, 15).toFixed(2));
+      const newMus: MusicClipItem = {
+        id: `mus_${Date.now().toString(36)}`,
+        label: file.name.replace(/\.[^.]+$/, ""),
+        audio_url: assetUrl,
+        asset_path: assetPath,
+        start,
+        end,
+        in_point: 0,
+        volume: 0.35,
+        fade_in: 0.8,
+        fade_out: 1.2,
+        muted: false,
+        track_id: musTrackId,
+      };
+      recordSnapshot();
+      setMusicClips((prev) => [...prev, newMus]);
+      setSelectedMusicClipId(newMus.id);
+      setSelectedTrackLayer(musTrackId);
+      setHasUnsavedChanges(true);
+      notify(`🎵 Added Music "${newMus.label}" to Music Track (A2)`);
+    } catch {
+      notify("Failed to upload background music.");
+    }
+  };
+
+  const startBgClipDrag = (
+    e: React.PointerEvent,
+    clipId: string,
+    mode: "move" | "trim-start" | "trim-end",
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const trackEl = tracksRef.current;
+    const targetClip = bgClips.find((c) => c.id === clipId);
+    if (!trackEl || !targetClip) return;
+    const originTrackId = resolveTrackId("background", targetClip.track_id);
+    if (trackById(originTrackId)?.locked) return notify("Background Track is locked 🔒");
+    recordSnapshot();
+    setSelectedBgClipId(clipId);
+    if (originTrackId) setSelectedTrackLayer(originTrackId);
+
+    const rect = trackEl.getBoundingClientRect();
+    const startX = e.clientX;
+    const lockedDur = duration;
+    const initStart = targetClip.start;
+    const initEnd = targetClip.end;
+    const clipLen = Math.max(0.25, initEnd - initStart);
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = mode === "move" ? "grabbing" : "ew-resize";
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dt = (dx / Math.max(1, rect.width - TRACK_HEADER_W)) * lockedDur;
+      setBgClips((prev) =>
+        prev.map((c) => {
+          if (c.id !== clipId) return c;
+          if (mode === "move") {
+            const s = Math.max(0, Number(snapTime(initStart + dt, -1, ev.altKey, lockedDur).toFixed(2)));
+            return { ...c, start: s, end: Number((s + clipLen).toFixed(2)) };
+          }
+          if (mode === "trim-start") {
+            const s = Math.max(0, Math.min(initEnd - 0.25, Number(snapTime(initStart + dt, -1, ev.altKey, lockedDur).toFixed(2))));
+            return { ...c, start: s };
+          }
+          const eEnd = Math.max(initStart + 0.25, Number(snapTime(initEnd + dt, -1, ev.altKey, lockedDur).toFixed(2)));
+          return { ...c, end: eEnd };
+        }),
+      );
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      setHasUnsavedChanges(true);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const startOverlayClipDrag = (
+    e: React.PointerEvent,
+    clipId: string,
+    mode: "move" | "trim-start" | "trim-end",
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const trackEl = tracksRef.current;
+    const targetClip = overlayClips.find((c) => c.id === clipId);
+    if (!trackEl || !targetClip) return;
+    const originTrackId = resolveTrackId("overlay", targetClip.track_id);
+    if (trackById(originTrackId)?.locked) return notify("Overlay Track is locked 🔒");
+    recordSnapshot();
+    setSelectedOverlayClipId(clipId);
+    if (originTrackId) setSelectedTrackLayer(originTrackId);
+
+    const rect = trackEl.getBoundingClientRect();
+    const startX = e.clientX;
+    const lockedDur = duration;
+    const initStart = targetClip.start;
+    const initEnd = targetClip.end;
+    const clipLen = Math.max(0.25, initEnd - initStart);
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = mode === "move" ? "grabbing" : "ew-resize";
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dt = (dx / Math.max(1, rect.width - TRACK_HEADER_W)) * lockedDur;
+      setOverlayClips((prev) =>
+        prev.map((c) => {
+          if (c.id !== clipId) return c;
+          if (mode === "move") {
+            const s = Math.max(0, Number(snapTime(initStart + dt, -1, ev.altKey, lockedDur).toFixed(2)));
+            return { ...c, start: s, end: Number((s + clipLen).toFixed(2)) };
+          }
+          if (mode === "trim-start") {
+            const s = Math.max(0, Math.min(initEnd - 0.25, Number(snapTime(initStart + dt, -1, ev.altKey, lockedDur).toFixed(2))));
+            return { ...c, start: s };
+          }
+          const eEnd = Math.max(initStart + 0.25, Number(snapTime(initEnd + dt, -1, ev.altKey, lockedDur).toFixed(2)));
+          return { ...c, end: eEnd };
+        }),
+      );
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      setHasUnsavedChanges(true);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const startMusicClipDrag = (
+    e: React.PointerEvent,
+    clipId: string,
+    mode: "move" | "trim-start" | "trim-end",
+  ) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    const trackEl = tracksRef.current;
+    const targetClip = musicClips.find((c) => c.id === clipId);
+    if (!trackEl || !targetClip) return;
+    const originTrackId = resolveTrackId("music", targetClip.track_id);
+    if (trackById(originTrackId)?.locked) return notify("Music Track is locked 🔒");
+    recordSnapshot();
+    setSelectedMusicClipId(clipId);
+    if (originTrackId) setSelectedTrackLayer(originTrackId);
+
+    const rect = trackEl.getBoundingClientRect();
+    const startX = e.clientX;
+    const lockedDur = duration;
+    const initStart = targetClip.start;
+    const initEnd = targetClip.end;
+    const clipLen = Math.max(0.5, initEnd - initStart);
+    document.body.style.userSelect = "none";
+    document.body.style.cursor = mode === "move" ? "grabbing" : "ew-resize";
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dt = (dx / Math.max(1, rect.width - TRACK_HEADER_W)) * lockedDur;
+      setMusicClips((prev) =>
+        prev.map((c) => {
+          if (c.id !== clipId) return c;
+          if (mode === "move") {
+            const s = Math.max(0, Number(snapTime(initStart + dt, -1, ev.altKey, lockedDur).toFixed(2)));
+            return { ...c, start: s, end: Number((s + clipLen).toFixed(2)) };
+          }
+          if (mode === "trim-start") {
+            const s = Math.max(0, Math.min(initEnd - 0.5, Number(snapTime(initStart + dt, -1, ev.altKey, lockedDur).toFixed(2))));
+            return { ...c, start: s };
+          }
+          const eEnd = Math.max(initStart + 0.5, Number(snapTime(initEnd + dt, -1, ev.altKey, lockedDur).toFixed(2)));
+          return { ...c, end: eEnd };
+        }),
+      );
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      document.body.style.userSelect = "";
+      document.body.style.cursor = "";
+      setHasUnsavedChanges(true);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
   };
   const startSubTrackClipDrag = (
     e: React.PointerEvent,
@@ -2797,17 +5581,45 @@ export default function App() {
   const undo = () => {
     if (!history.length) return;
     const prev = history[history.length - 1];
-    setFuture((f) => [...f, { style: { ...style }, cues: cues.map((c) => ({ ...c })) }]);
+    setFuture((f) => [
+      ...f,
+      {
+        style: { ...style },
+        cues: cues.map((c) => ({ ...c })),
+        bgClips: bgClips.map((b) => ({ ...b })),
+        overlayClips: overlayClips.map((o) => ({ ...o })),
+        musicClips: musicClips.map((m) => ({ ...m })),
+        aiSettings: { ...aiSettings },
+      },
+    ]);
     setStyle(prev.style);
     setCues(prev.cues);
+    if (prev.bgClips) setBgClips(prev.bgClips);
+    if (prev.overlayClips) setOverlayClips(prev.overlayClips);
+    if (prev.musicClips) setMusicClips(prev.musicClips);
+    if (prev.aiSettings) setAiSettings(prev.aiSettings);
     setHistory((h) => h.slice(0, -1));
   };
   const redo = () => {
     if (!future.length) return;
     const next = future[future.length - 1];
-    setHistory((h) => [...h, { style: { ...style }, cues: cues.map((c) => ({ ...c })) }]);
+    setHistory((h) => [
+      ...h,
+      {
+        style: { ...style },
+        cues: cues.map((c) => ({ ...c })),
+        bgClips: bgClips.map((b) => ({ ...b })),
+        overlayClips: overlayClips.map((o) => ({ ...o })),
+        musicClips: musicClips.map((m) => ({ ...m })),
+        aiSettings: { ...aiSettings },
+      },
+    ]);
     setStyle(next.style);
     setCues(next.cues);
+    if (next.bgClips) setBgClips(next.bgClips);
+    if (next.overlayClips) setOverlayClips(next.overlayClips);
+    if (next.musicClips) setMusicClips(next.musicClips);
+    if (next.aiSettings) setAiSettings(next.aiSettings);
     setFuture((f) => f.slice(0, -1));
   };
   const startCuePointerDrag = (
@@ -3176,8 +5988,13 @@ export default function App() {
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
   };
-  const renderVideo = async () => {
-    const isTransparent = style.bg === "transparent";
+  const renderVideo = async (options?: {
+    enableClientExportFallback?: boolean;
+    sequenceId?: string;
+    preserveSceneBackground?: boolean;
+  }) => {
+    const useStudioScene = Boolean(options?.preserveSceneBackground) || style.bg === "studio";
+    const isTransparent = !useStudioScene && style.bg === "transparent";
     setPlaying(false);
     setRendering(true);
     setModal(null);
@@ -3194,46 +6011,281 @@ export default function App() {
           font === "CustomArabic" && customFontKey
             ? customFontKey
             : BACKEND_FONT_MAP[font] || "Cairo-Bold";
+        const serializedTimeline = useSequenceStore
+          .getState()
+          .serializeActiveSequenceToTimelineSpec(cues);
+        const effectiveTimeline = useStudioScene
+          ? serializedTimeline
+          : {
+              ...serializedTimeline,
+              background_clips: [],
+              track_visibility: {
+                ...(serializedTimeline.track_visibility || {}),
+                v2: true,
+              },
+            };
         const renderConfig = {
           box_color_hex: style.box,
           text_color_hex: style.text,
           active_text_color_hex: style.active,
           stroke_color_hex: style.stroke,
-          green_screen_hex: isTransparent ? "#00FF00" : style.bg,
+          green_screen_hex: isTransparent || useStudioScene ? "#00FF00" : style.bg,
           transparent_bg: isTransparent,
+          shadow_enabled: false,
           font_choice: resolvedFont,
           font_size: style.size,
           stroke_width: style.width,
           box_radius: style.radius,
           box_padding_x: style.padX,
           box_padding_y: style.padY,
-          y_position: Math.round((1920 * style.y) / 100),
-          fps: 60,
-          width: 1080,
-          height: 1920,
+          y_position: Math.round((activeSeqHeight * style.y) / 100),
+          fps:
+            isVideoSource && (aiSettings.enableSpeakerVideo ?? true) && !isTransparent
+              ? Math.min(30, activeSeqFps)
+              : activeSeqFps === 60
+                ? 60
+                : 60,
+          width: activeSeqWidth,
+          height: activeSeqHeight,
           words_per_line: aiSettings.wordsPerLine || 4,
           max_lines: aiSettings.maxLines || 1,
           target_language: aiSettings.targetLanguage,
           enable_kinetic_text: aiSettings.enableKineticText,
-          enable_emojis: aiSettings.enableEmojis,
+          enable_emojis: false,
           enable_motion_graphics: aiSettings.enableMotionGraphics,
           enable_sfx: aiSettings.enableSfx,
           enable_broll: aiSettings.enableBroll,
           sfx_volume_db: aiSettings.sfxVolumeDb,
+          enable_smart_cut: Boolean(aiSettings.enableSmartCut),
+          enable_speaker_video: Boolean(aiSettings.enableSpeakerVideo ?? true),
+          enable_chroma_key: Boolean(aiSettings.enableChromaKey),
+          enable_auto_zoom: Boolean(aiSettings.enableAutoZoom ?? true),
+          studio_theme: useStudioScene ? (aiSettings.studioTheme || "room_teal_slats") : "none",
+          bg_blur: Number(aiSettings.bgBlur ?? 8),
+          bg_depth_blur: Number(aiSettings.bgDepthBlur ?? 0),
+          bg_dim: Number(aiSettings.bgDim ?? -8),
+          bg_brightness: Number(aiSettings.bgBrightness ?? 0),
+          bg_contrast: Number(aiSettings.bgContrast ?? 0),
+          bg_saturation: Number(aiSettings.bgSaturation ?? 0),
+          bg_warmth: Number(aiSettings.bgWarmth ?? 0),
+          bg_tint: Number(aiSettings.bgTint ?? 0),
+          bg_highlights: Number(aiSettings.bgHighlights ?? 0),
+          bg_shadows: Number(aiSettings.bgShadows ?? 0),
+          bg_scale: Number(aiSettings.bgScale ?? 1.0),
+          bg_pan_x: Number(aiSettings.bgPanX ?? 0),
+          bg_pan_y: Number(aiSettings.bgPanY ?? 0),
+          bg_rotation: Number(aiSettings.bgRotation ?? 0),
+          bg_fit_mode: aiSettings.bgFitMode || "fill",
+          bg_fit_color: aiSettings.bgFitColor || "#0A0C12",
+          bg_crop_top: Number(aiSettings.bgCropTop ?? 0),
+          bg_crop_bottom: Number(aiSettings.bgCropBottom ?? 0),
+          bg_crop_left: Number(aiSettings.bgCropLeft ?? 0),
+          bg_crop_right: Number(aiSettings.bgCropRight ?? 0),
+          bg_vignette: Number(aiSettings.bgVignette ?? 15),
+          bg_color_grading: aiSettings.bgColorGrading || "none",
+          bg_cinematic_lighting: Number(aiSettings.bgCinematicLighting ?? 0),
+          bg_film_grain: Number(aiSettings.bgFilmGrain ?? 0),
+          chroma_key_color: chromaKeyColor?.startsWith("0x")
+            ? `#${chromaKeyColor.slice(2)}`
+            : chromaKeyColor || "#00FF00",
+          chroma_similarity: Number(chromaSimilarity ?? 0.28),
+          chroma_blend: Number(aiSettings.chromaBlend ?? 0.08),
+          chroma_spill: Number(aiSettings.chromaSpill ?? 0.65),
+          chroma_choke: Number(aiSettings.chromaChoke ?? 18),
+          chroma_blur: Number(aiSettings.chromaBlur ?? 1.2),
+          chroma_denoise: Number(aiSettings.chromaDenoise ?? 0.35),
+          foreground_cache_id: aiSettings.foregroundCacheId || "",
+          fg_brightness: Number(aiSettings.fgBrightness ?? 0),
+          fg_contrast: Number(aiSettings.fgContrast ?? 0),
+          fg_exposure: Number(aiSettings.fgExposure ?? 0),
+          fg_saturation: Number(aiSettings.fgSaturation ?? 0),
+          fg_vibrance: Number(aiSettings.fgVibrance ?? 0),
+          fg_temperature: Number(aiSettings.fgTemperature ?? 0),
+          fg_tint: Number(aiSettings.fgTint ?? 0),
+          fg_highlights: Number(aiSettings.fgHighlights ?? 0),
+          fg_shadows: Number(aiSettings.fgShadows ?? 0),
+          fg_skin_preserve: Number(aiSettings.fgSkinPreserve ?? 80),
+          fg_highlight_color: aiSettings.fgHighlightColor || "#FFFFFF",
+          fg_shadow_color: aiSettings.fgShadowColor || "#000000",
+          fg_split_tone: Number(aiSettings.fgSplitTone ?? 0),
+          fg_scale: Number(aiSettings.fgScale ?? 1.0),
+          fg_pos_x: Number(aiSettings.fgPosX ?? 0),
+          fg_pos_y: Number(aiSettings.fgPosY ?? 0),
+          fg_rotation: Number(aiSettings.fgRotation ?? 0),
+          fg_light_wrap: Number(aiSettings.fgLightWrap ?? 0),
+          fg_rim_light: Number(aiSettings.fgRimLight ?? 0),
+          fg_depth_contrast: Number(aiSettings.fgDepthContrast ?? 0),
+          fg_shadow_opacity: Number(aiSettings.fgShadowOpacity ?? 35),
+          fg_shadow_blur: Number(aiSettings.fgShadowBlur ?? 18),
+          fg_shadow_angle: Number(aiSettings.fgShadowAngle ?? 115),
+          fg_shadow_distance: Number(aiSettings.fgShadowDistance ?? 12),
+          fg_ambient_hex: aiSettings.fgAmbientHex || "#247A84",
+          fg_ambient_intensity: Number(aiSettings.fgAmbientIntensity ?? 18),
+          fg_light_spill: Number(aiSettings.fgLightSpill ?? 0),
+          fg_atmosphere: Number(aiSettings.fgAtmosphere ?? 0),
+          enable_speaker_shadow: Boolean(aiSettings.enableSpeakerShadow ?? true),
+          enable_audio_mastering: Boolean(aiSettings.enableAudioMastering ?? true),
+          timeline: (() => {
+            const tlExport = useTimelineStore.getState();
+            const tlKindMap = new Map(tlExport.tracks.map((t) => [t.id, t.kind]));
+            const liveSpeakers = tlExport.clips.filter(
+              (c) => tlKindMap.get(c.trackId) === "speaker",
+            );
+            const liveVoices = tlExport.clips.filter(
+              (c) => tlKindMap.get(c.trackId) === "voice",
+            );
+            const speakerInitialized =
+              initializedMediaKeyRef.current === `${activeSequenceId}::${audioUrl}`;
+            return {
+              speaker_clips: !isVideoSource
+                ? []
+                : speakerInitialized || liveSpeakers.length > 0
+                  ? liveSpeakers.map((sc) => ({
+                      id: sc.id,
+                      track_id: sc.trackId,
+                      startFrame: sc.startFrame,
+                      endFrame: sc.endFrame,
+                      sourceIn: sc.sourceIn,
+                      sourceOut: sc.sourceOut,
+                      enabled: sc.enabled,
+                      volume: voiceVolume,
+                      muted: !voiceAudible,
+                      key_mode: sc.keyMode || "chroma",
+                      matte_cache_key: sc.matteCacheKey,
+                      matte_path: sc.matteUrl,
+                      ai_edge_refine: sc.aiEdgeRefine ?? 0,
+                      ai_feather: sc.aiFeather ?? 0,
+                    }))
+                  : [
+                      {
+                        id: "spk_1",
+                        start: voiceClipRange.start || 0,
+                        end:
+                          voiceClipRange.end > voiceClipRange.start
+                            ? voiceClipRange.end
+                            : duration,
+                        in_point: 0,
+                        volume: voiceVolume,
+                        muted: !voiceAudible,
+                      },
+                    ],
+              background_clips: useStudioScene
+                ? bgClips.map((b) => {
+                    const matchedBg = backgrounds.find((item) => item.id === b.theme_id);
+                    const resolvedBgPath =
+                      (matchedBg?.video_url && matchedBg.video_url) ||
+                      b.preview_url ||
+                      matchedBg?.preview_url ||
+                      "";
+                    const resolvedType =
+                      matchedBg?.media_type === "video" ||
+                      Boolean(matchedBg?.video_url) ||
+                      /\.(mp4|mov|mkv|webm)(\?|$)/i.test(resolvedBgPath)
+                        ? "video"
+                        : b.media_type || "image";
+                    return {
+                      id: b.id,
+                      track_id: b.track_id || "v2",
+                      theme_id: b.theme_id,
+                      media_type: resolvedType,
+                      media_path: resolvedBgPath || undefined,
+                      start: b.start,
+                      end: b.end,
+                      fit_mode: b.fit_mode || aiSettings.bgFitMode || "fill",
+                      fit_color: aiSettings.bgFitColor || "#0A0C12",
+                      scale: b.scale ?? aiSettings.bgScale ?? 1.0,
+                      pan_x: b.pan_x ?? aiSettings.bgPanX ?? 0,
+                      pan_y: b.pan_y ?? aiSettings.bgPanY ?? 0,
+                      rotation: b.rotation ?? aiSettings.bgRotation ?? 0,
+                      blur: b.blur ?? aiSettings.bgBlur ?? 8,
+                      dim: b.dim ?? aiSettings.bgDim ?? -8,
+                      brightness: b.brightness ?? aiSettings.bgBrightness ?? 0,
+                      contrast: b.contrast ?? aiSettings.bgContrast ?? 0,
+                      crop_top: b.cropTop ?? b.crop_top ?? aiSettings.bgCropTop ?? 0,
+                      crop_bottom:
+                        b.cropBottom ?? b.crop_bottom ?? aiSettings.bgCropBottom ?? 0,
+                      crop_left: b.cropLeft ?? b.crop_left ?? aiSettings.bgCropLeft ?? 0,
+                      crop_right:
+                        b.cropRight ?? b.crop_right ?? aiSettings.bgCropRight ?? 0,
+                    };
+                  })
+                : [],
+              audio_clips: [
+                ...liveVoices.map((vc) => ({
+                  id: vc.id,
+                  track_id: vc.trackId,
+                  startFrame: vc.startFrame,
+                  endFrame: vc.endFrame,
+                  sourceIn: vc.sourceIn,
+                  sourceOut: vc.sourceOut,
+                  enabled: vc.enabled,
+                  gain: vc.audioGain ?? voiceVolume,
+                  muted: !voiceAudible || !vc.enabled,
+                })),
+                ...musicClips.map((m) => ({
+                  id: m.id,
+                  track_id: m.track_id || "a2",
+                  label: m.label,
+                  media_path: m.asset_path || m.audio_url || "",
+                  start: m.start,
+                  end: m.end,
+                  in_point: m.in_point ?? 0,
+                  volume: m.volume,
+                  fade_in: m.fade_in,
+                  fade_out: m.fade_out,
+                  muted: m.muted,
+                })),
+              ],
+              overlay_clips: overlayClips.map((o) => ({
+                id: o.id,
+                label: o.label,
+                asset_path: o.asset_path || "",
+                start: o.start,
+                end: o.end,
+                x: o.x,
+                y: o.y,
+                scale: o.scale,
+                opacity: o.opacity,
+              })),
+              music_clips: musicClips.map((m) => ({
+                id: m.id,
+                label: m.label,
+                asset_path: m.asset_path || "",
+                start: m.start,
+                end: m.end,
+                in_point: m.in_point ?? 0,
+                volume: m.volume,
+                fade_in: m.fade_in,
+                fade_out: m.fade_out,
+                muted: m.muted,
+              })),
+              voice_volume: voiceVolume,
+              voice_muted: !voiceAudible,
+            };
+          })(),
+          timeline_spec: effectiveTimeline,
         };
-        const srtBlob = new File([cuesToSrt(cues)], srtName || "captions.srt", {
-          type: "text/plain",
-        });
         const audioPayload = audioFile || createSilentWavFile(contentDuration);
         const form = new FormData();
         form.append("audio_file", audioPayload);
-        form.append("srt_file", srtBlob);
+        if (cues.length > 0) {
+          const srtBlob = new File([cuesToSrt(cues)], srtName || "captions.srt", {
+            type: "text/plain",
+          });
+          form.append("srt_file", srtBlob);
+        }
         form.append("cues", JSON.stringify(cues));
         form.append("config", JSON.stringify(renderConfig));
 
         const startResp = await fetch(`${API_BASE}/api/render`, { method: "POST", body: form });
         if (!startResp.ok) {
-          throw new Error(`Render start failed (${startResp.status})`);
+          const errData = await startResp.json().catch(() => ({}));
+          const detail = typeof errData?.detail === "string" ? errData.detail : "";
+          throw new Error(
+            detail
+              ? `Render start failed (${startResp.status}): ${detail}`
+              : `Render start failed (${startResp.status})`,
+          );
         }
         const initialJob = (await startResp.json()) as {
           job_id: string;
@@ -3287,7 +6339,7 @@ export default function App() {
         return;
       }
     } catch (err) {
-      if (backendOnline) {
+      if (backendOnline || options?.enableClientExportFallback === false) {
         setExportStatus("error");
         setRendering(false);
         notify(err instanceof Error ? err.message : "Backend export failed.");
@@ -3346,8 +6398,8 @@ export default function App() {
       let lineWidth = 0;
       let baselineY = 0;
       const canvas = document.createElement("canvas");
-      canvas.width = 1080;
-      canvas.height = 1920;
+      canvas.width = activeSeqWidth;
+      canvas.height = activeSeqHeight;
       const ctx = canvas.getContext("2d")!;
       stream = canvas.captureStream(60);
       if (audioUrl) {
@@ -3368,7 +6420,7 @@ export default function App() {
       });
       const draw = (t: number) => {
         ctx.fillStyle = style.bg;
-        ctx.fillRect(0, 0, 1080, 1920);
+        ctx.fillRect(0, 0, activeSeqWidth, activeSeqHeight);
         const cue = cues.find((c) => t >= c.start && t < c.end);
         if (!cue) return;
         const list = cue.text.split(/\s+/),
@@ -3412,9 +6464,9 @@ export default function App() {
             };
           });
         }
-        const scale = Math.min(1, 1000 / lineWidth);
+        const scale = Math.min(1, (activeSeqWidth - 80) / lineWidth);
         ctx.save();
-        ctx.translate(540, (1920 * style.y) / 100);
+        ctx.translate(activeSeqWidth / 2, (activeSeqHeight * style.y) / 100);
         ctx.scale(scale, scale);
         positions.forEach((word, i) => {
           if (i === active) {
@@ -3534,8 +6586,27 @@ export default function App() {
           onOpenSample={handleOpenSample}
         />
       ) : (
-        <>
-          <header className="topbar">
+        <AppShell
+          workspaceStyle={
+            {
+              "--left-panel-w": `${leftPanelWidth}px`,
+              "--right-panel-w": `${rightPanelWidth}px`,
+            } as React.CSSProperties
+          }
+          sequenceTabsSlot={
+            <SequenceTabBar
+              onSequenceChange={(seqId) => {
+                const seq = useSequenceStore
+                  .getState()
+                  .sequences.find((s) => s.id === seqId);
+                if (seq) {
+                  applySequenceToAppState(seq);
+                }
+              }}
+            />
+          }
+          topBarSlot={
+            <header className="topbar">
             <a
               href="#"
               className="brand"
@@ -3581,6 +6652,35 @@ export default function App() {
               </span>
             </div>
         <div className="top-actions">
+          <div className="workspace-switcher-tabs" role="tablist" aria-label="Studio Workspaces">
+            {[
+              { id: "edit" as const, label: "🎬 1. Edit & Cut", sec: ".input-section" },
+              { id: "room_key" as const, label: "🏠 2. Room BG & Key", sec: ".ai-director-section" },
+              { id: "captions" as const, label: "✍️ 3. Captions", sec: ".transcript-section" },
+              { id: "fx_cards" as const, label: "✨ 4. Camera & Cards", sec: ".inspector-motion-studio" },
+              { id: "export" as const, label: "🚀 5. Export", sec: ".render-footer" },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={workspaceTab === tab.id}
+                className={`ws-tab-pill ${workspaceTab === tab.id ? "active" : ""}`}
+                onClick={() => {
+                  setWorkspaceTab(tab.id);
+                  if (tab.id === "export") {
+                    setModal("export");
+                    return;
+                  }
+                  const el = document.querySelector(tab.sec);
+                  el?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                }}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+          <span className="top-divider" />
           <button
             className="icon-button help-button"
             aria-label="Help and shortcuts"
@@ -3588,26 +6688,13 @@ export default function App() {
           >
             <Icon name="help" />
           </button>
-          <span className="top-divider" />
-          <span className="workspace-mode">
-            <Icon name="screen" size={14} />
-            Caption workspace
-          </span>
           <div className="avatar" title="Local workspace">
             AK
           </div>
         </div>
       </header>
-
-      <main
-        className="workspace"
-        style={
-          {
-            "--left-panel-w": `${leftPanelWidth}px`,
-            "--right-panel-w": `${rightPanelWidth}px`,
-          } as React.CSSProperties
-        }
-      >
+          }
+          leftPanelSlot={
         <aside className="assets-panel">
           <div
             className="panel-resizer-v right-edge"
@@ -3619,7 +6706,7 @@ export default function App() {
             <span className="small-tag">AI + NLE</span>
           </div>
           <section className="input-section" style={secStyle("s1")}>
-            <label className="eyebrow">SOURCE AUDIO & AI TRANSCRIBER</label>
+            <label className="eyebrow">1. UPLOAD SOURCE VIDEO OR AUDIO</label>
             <button
               className={`upload-card ${audioFile ? "loaded" : ""}`}
               onClick={() => audioInput.current?.click()}
@@ -3630,22 +6717,182 @@ export default function App() {
               }}
             >
               <span className="file-icon purple">
-                <Icon name="wave" size={21} />
+                <Icon name={isVideoSource ? "screen" : "wave"} size={21} />
               </span>
               <span className="upload-copy">
-                <strong>{audioFile?.name || "Upload audio"}</strong>
+                <strong>
+                  {audioFile?.name || "Upload Speaker Video or Audio"}
+                </strong>
                 <small>
                   {audioFile
-                    ? `${(audioFile.size / 1024 / 1024).toFixed(1)} MB · Click to replace`
-                    : "Drop .wav, .mp3, or .m4a here"}
+                    ? `${(audioFile.size / 1024 / 1024).toFixed(1)} MB · ${isVideoSource ? "Speaker Video" : "Audio"} · Click to replace`
+                    : "Drop .mp4, .mov, .wav, .mp3, or .m4a"}
                 </small>
               </span>
               <span className={`upload-status ${audioFile ? "ready" : ""}`}>
-                {audioFile ? <Icon name="check" size={12} /> : ".WAV / .MP3"}
+                {audioFile ? <Icon name="check" size={12} /> : "VIDEO / AUDIO"}
               </span>
             </button>
 
+            <div className="ai-transcribe-card" style={{ marginBottom: "8px" }}>
+              <label className="eyebrow" style={{ display: "block", marginBottom: "6px" }}>
+                2. MANUAL VIDEO TOOLS (NO TRANSCRIPTION NEEDED)
+              </label>
+
+              {/* Manual Auto-Cut Silences */}
+              <div className="ai-layout-row" style={{ marginBottom: "6px" }}>
+                <div className="ai-layout-col">
+                  <label className="ai-lang-label">Silence Threshold</label>
+                  <select
+                    aria-label="Silence noise threshold in dB"
+                    className="ai-lang-select"
+                    value={silenceNoiseDb}
+                    onChange={(e) => setSilenceNoiseDb(Number(e.target.value))}
+                  >
+                    <option value={-45}>-45 dB (Soft room)</option>
+                    <option value={-38}>-38 dB (Balanced)</option>
+                    <option value={-35}>-35 dB (Default Studio)</option>
+                    <option value={-30}>-30 dB (Aggressive)</option>
+                    <option value={-25}>-25 dB (Tight cuts)</option>
+                  </select>
+                </div>
+                <div className="ai-layout-col">
+                  <label className="ai-lang-label">Min Pause</label>
+                  <select
+                    aria-label="Minimum pause duration in seconds"
+                    className="ai-lang-select"
+                    value={minSilenceSec}
+                    onChange={(e) => setMinSilenceSec(Number(e.target.value))}
+                  >
+                    <option value={0.25}>0.25s (Fast pace)</option>
+                    <option value={0.35}>0.35s (Default)</option>
+                    <option value={0.5}>0.50s (Natural)</option>
+                    <option value={0.8}>0.80s (Long pauses)</option>
+                  </select>
+                </div>
+              </div>
+              <div className="ai-action-row" style={{ marginBottom: "8px" }}>
+                <button
+                  type="button"
+                  className="ai-primary-btn"
+                  disabled={cuttingSilence || !audioFile}
+                  onClick={() => void cutSilenceMedia()}
+                  title="Immediately remove silent pauses from your video/audio without needing transcription"
+                >
+                  {cuttingSilence ? "✂️ Cutting Silences..." : "✂️ Cut Silences Now"}
+                </button>
+                {cutDownloadUrl && (
+                  <a
+                    href={cutDownloadUrl}
+                    download
+                    className="ai-secondary-btn"
+                    style={{ textDecoration: "none", display: "inline-flex", alignItems: "center", justifyContent: "center" }}
+                    title="Download the jump-cut video/audio"
+                  >
+                    ⬇ Save Cut
+                  </a>
+                )}
+              </div>
+
+              {/* Quick Shortcut to Green Screen & Background Studio (Consolidated in Inspector) */}
+              <div className="ai-action-row" style={{ marginBottom: "6px" }}>
+                <button
+                  type="button"
+                  className="ai-secondary-btn"
+                  style={{ width: "100%" }}
+                  onClick={() => {
+                    setWorkspaceTab("room_key");
+                    document
+                      .querySelector(".bg-studio-panel")
+                      ?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+                  }}
+                  title="Jump to the unified Green Screen, Background & AI Scene Match Studio in the right inspector"
+                >
+                  🟩 Open Green Screen &amp; Scene Studio →
+                </button>
+              </div>
+
+              {/* Timeline Multitrack Asset Uploaders (V2 Background, V3 Overlay, A2 Music) */}
+              <div className="ai-action-row" style={{ marginBottom: "6px" }}>
+                <button
+                  type="button"
+                  className="ai-secondary-btn"
+                  onClick={() => overlayAssetInputRef.current?.click()}
+                  title="Add an image, graphic, or logo clip to Overlay Track (V3)"
+                >
+                  🖼️ + Overlay (V3)
+                </button>
+                <button
+                  type="button"
+                  className="ai-secondary-btn"
+                  onClick={() => musicAssetInputRef.current?.click()}
+                  title="Add background music (.mp3 / .wav) to Music Track (A2)"
+                >
+                  🎵 + Music (A2)
+                </button>
+                <button
+                  type="button"
+                  className="ai-secondary-btn"
+                  onClick={addBackgroundClipAtPlayhead}
+                  title="Add another Background clip segment on Background Track (V2)"
+                >
+                  🏠 + BG Clip (V2)
+                </button>
+              </div>
+              <input
+                ref={overlayAssetInputRef}
+                type="file"
+                accept=".png,.jpg,.jpeg,.webp,.svg"
+                hidden
+                onChange={(e) => {
+                  void uploadOverlayAsset(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+              <input
+                ref={musicAssetInputRef}
+                type="file"
+                accept=".mp3,.wav,.m4a,.ogg,.aac"
+                hidden
+                onChange={(e) => {
+                  void uploadMusicAsset(e.target.files?.[0]);
+                  e.target.value = "";
+                }}
+              />
+
+              {/* Manual Timeline Quick-Add Buttons */}
+              <div className="ai-action-row">
+                <button
+                  type="button"
+                  className="ai-secondary-btn"
+                  onClick={insertCueAtPlayhead}
+                  title="Add a manual subtitle cue at playhead"
+                >
+                  + Manual Subtitle
+                </button>
+                <button
+                  type="button"
+                  className="ai-secondary-btn"
+                  onClick={addMotionAtPlayhead}
+                  title="Add a Studio Card at playhead"
+                >
+                  + Studio Card
+                </button>
+                <button
+                  type="button"
+                  className="ai-secondary-btn"
+                  onClick={() => addSfxAtPlayhead("whoosh")}
+                  title="Add a Sound Effect at playhead"
+                >
+                  + SFX
+                </button>
+              </div>
+            </div>
+
             <div className="ai-transcribe-card">
+              <label className="eyebrow" style={{ display: "block", marginBottom: "6px" }}>
+                3. OPTIONAL: AI AUTO-TRANSCRIBER
+              </label>
               <div className="ai-lang-row">
                 <label className="ai-lang-label">Target Language</label>
                 <select
@@ -3701,10 +6948,10 @@ export default function App() {
                   className="ai-primary-btn"
                   disabled={transcribing}
                   onClick={() => void autoTranscribeAudio()}
-                  title="Auto-transcribe audio with Groq Whisper + Gemini Darija alignment & AI Director"
+                  title="Auto-transcribe audio/video with Groq Whisper + Gemini Darija alignment & AI Director"
                 >
                   <Icon name="spark" size={14} />
-                  {transcribing ? "Transcribing..." : "Auto-Transcribe & Direct"}
+                  {transcribing ? "Transcribing..." : "Auto-Transcribe"}
                 </button>
                 <button
                   type="button"
@@ -3742,12 +6989,12 @@ export default function App() {
             </button>
             <div className="file-note">
               <Icon name="check" size={12} />
-              Groq Whisper + Gemini Darija & Multi-Stock B-Roll ready.
+              Unified Engine: Darija + 10Hz Auto-Zoom + Chroma Key + Studio Cards.
             </div>
             <input
               ref={audioInput}
               type="file"
-              accept=".wav,.mp3,.m4a,.ogg"
+              accept=".wav,.mp3,.m4a,.ogg,.aac,.flac,.mp4,.mov,.mkv,.webm"
               hidden
               onChange={(e) => uploadAudio(e.target.files?.[0])}
             />
@@ -3776,6 +7023,9 @@ export default function App() {
                 <option value="Tajawal">Tajawal Bold</option>
                 <option value="Almarai">Almarai ExtraBold</option>
                 <option value="Changa">Changa Bold</option>
+                <option value="Thmanyah-Bold">Thmanyah Bold (Studio)</option>
+                <option value="DINNextLTArabic-Bold">DIN Next Arabic Bold</option>
+                <option value="LyonArabic-Bold">Lyon Arabic Bold</option>
                 {customFont && <option value="CustomArabic">{customFont}</option>}
               </select>
               <Icon name="chevron" size={16} />
@@ -3885,11 +7135,6 @@ export default function App() {
                       </span>
                       {SHOW_AI_DIRECTOR && vp && (
                         <span className="cue-ai-badges">
-                          {vp.emoji_or_icon && (
-                            <span className="cue-mini-badge emoji" title="3D Emoji">
-                              {vp.emoji_or_icon}
-                            </span>
-                          )}
                           {vp.emphasis_type && vp.emphasis_type !== "normal" && (
                             <span className={`cue-mini-badge emp-${vp.emphasis_type}`}>
                               {vp.emphasis_type === "shake_red" ? "SHAKE" : vp.emphasis_type.toUpperCase()}
@@ -3941,11 +7186,34 @@ export default function App() {
                         recordSnapshot();
                         if (cueIndex !== i) seek(cue.start + 0.05);
                       }}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        const nextText = e.target.value;
                         setCues((cs) =>
-                          cs.map((c, j) => (i === j ? { ...c, text: e.target.value } : c)),
-                        )
-                      }
+                          cs.map((c, j) => {
+                            if (i !== j) return c;
+                            const nextTokens = nextText.trim().split(/\s+/).filter(Boolean);
+                            if (!c.words?.length) return { ...c, text: nextText };
+                            if (nextTokens.length === c.words.length) {
+                              return {
+                                ...c,
+                                text: nextText,
+                                words: c.words.map((w, idx) => ({ ...w, word: nextTokens[idx] })),
+                              };
+                            }
+                            const { words: _staleWords, ...rest } = c;
+                            const syncedWords = nextTokens.length
+                              ? getWordTimings({ ...rest, text: nextText }).map((t) => ({
+                                  word: t.text,
+                                  start: t.start,
+                                  end: t.end,
+                                }))
+                              : undefined;
+                            return syncedWords
+                              ? { ...rest, text: nextText, words: syncedWords }
+                              : { ...rest, text: nextText };
+                          }),
+                        );
+                      }}
                     />
                     {SHOW_AI_DIRECTOR && selectedCue === i && (
                       <div
@@ -3953,16 +7221,6 @@ export default function App() {
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="cue-director-row">
-                          <input
-                            type="text"
-                            className="cue-emoji-input"
-                            title="Floating 3D Emoji"
-                            placeholder="🔥"
-                            value={vp?.emoji_or_icon ?? ""}
-                            onChange={(e) =>
-                              updateCueVisualPlan(i, { emoji_or_icon: e.target.value })
-                            }
-                          />
                           <select
                             className="cue-select-mini"
                             title="Kinetic Emphasis Style"
@@ -4148,1453 +7406,197 @@ export default function App() {
             <span className="version">v2.0 AI</span>
           </div>
         </aside>
-
-        <section className="editor-panel">
-          <div className="editor-toolbar">
-            <div>
-              <h1>
-                Caption studio <span className="project-type">DARIJA + AI FX</span>
-              </h1>
-              <p>Hybrid Darija Whisper + Gemini Director · Kinetic Text, 3D Emojis & B-Roll.</p>
-            </div>
-            <div className="editor-export-info">
-              <span className="resolution">
-                <span />
-                1080 × 1920 <b>·</b> 60 FPS
-              </span>
-              <span
-                className={`export-status ${rendering ? "is-rendering" : exportStatus}`}
-                role="status"
-              >
-                <i />
-                {rendering
-                  ? `Rendering · ${Math.floor(progress)}%`
-                  : exportStatus === "complete"
-                    ? "Export complete"
-                    : exportStatus === "error"
-                      ? "Export failed · Try again"
-                      : "Ready to export"}
-              </span>
-            </div>
-          </div>
-          <div className="preview-workspace">
-            <div className="preview-top">
-              <span className="preview-label">
-                <span />
-                LIVE PREVIEW
-              </span>
-              <div className="preview-tools">
-                <button
-                  className="icon-button"
-                  disabled={!history.length}
-                  aria-label="Undo style change"
-                  onClick={undo}
-                >
-                  <Icon name="undo" size={15} />
-                </button>
-                <button
-                  className="icon-button"
-                  disabled={!future.length}
-                  aria-label="Redo style change"
-                  onClick={redo}
-                >
-                  <Icon name="redo" size={15} />
-                </button>
-                <span />
-                <button
-                  className="aspect-button"
-                  onClick={() => notify("Portrait canvas · 1080 × 1920 pixels")}
-                >
-                  <Icon name="screen" size={13} />
-                  9:16
-                </button>
-              </div>
-            </div>
-            <div className="canvas-area">
-              <div className="canvas-wrap" style={{ transform: `scale(${zoom / 100})` }}>
-                <div
-                  ref={previewRef}
-                  className={`phone-canvas ${style.bg === "transparent" ? "checkerboard" : ""}`}
-                  style={{ backgroundColor: style.bg }}
-                >
-                  {SHOW_AI_DIRECTOR &&
-                    aiSettings.enableBroll &&
-                    currentCue?.broll_preview_url &&
-                    cueBrollVisible(currentCue) && (
-                      <video
-                        key={currentCue.broll_preview_url}
-                        className="canvas-broll-video"
-                        style={{
-                          zIndex: videoLayerZ("broll", currentCue.visual_plan?.broll_track_id),
-                        }}
-                        src={`${API_BASE}${currentCue.broll_preview_url}`}
-                        autoPlay
-                        loop
-                        muted
-                        playsInline
-                      />
-                    )}
-                  <div className="canvas-safe-area" />
-                  {(() => {
-                    if (!SHOW_AI_DIRECTOR || !aiSettings.enableMotionGraphics) return null;
-                    const activeMotionCueIdx = cues.findIndex((c) => {
-                      const vp = c.visual_plan;
-                      if (!vp || !vp.motion_graphic || vp.motion_graphic === "none") return false;
-                      const ms = vp.motion_start ?? c.start;
-                      const me = vp.motion_end ?? c.end;
-                      return time >= ms && time <= me;
-                    });
-                    if (activeMotionCueIdx < 0) return null;
-                    const mCue = cues[activeMotionCueIdx];
-                    const vp = mCue?.visual_plan;
-                    if (!mCue || !vp || !vp.motion_graphic || vp.motion_graphic === "none")
-                      return null;
-                    if (!cueMotionVisible(mCue)) return null;
-                    const mgType = vp.motion_graphic;
-                    const mx = vp.motion_x ?? 50;
-                    const my = vp.motion_y ?? 14;
-                    const mScale = vp.motion_scale ?? 1;
-                    const headline =
-                      vp.graphic_text ||
-                      (mgType === "stat_badge"
-                        ? "90% Stat Alert 🔥"
-                        : mgType === "cta_bio"
-                          ? "Full System in Bio 🔗"
-                          : mgType === "cta_follow"
-                            ? "Follow for Part 2 🚀"
-                            : mgType === "mistake_stamp"
-                              ? "BIG MISTAKE ❌"
-                              : mgType === "solution_stamp"
-                                ? "PROVEN FIX ✅"
-                                : mCue.text.slice(0, 26));
-                    const subline =
-                      vp.graphic_subtext ||
-                      (mgType === "spotlight"
-                        ? "KEY TAKEAWAY"
-                        : mgType === "stat_badge"
-                          ? "PROVEN METRIC"
-                          : mgType === "mistake_stamp"
-                            ? "STOP DOING THIS"
-                            : mgType === "solution_stamp"
-                              ? "DO THIS INSTEAD"
-                              : mgType === "step_badge"
-                                ? `STEP #${activeMotionCueIdx + 1}`
-                                : mgType === "notification_toast"
-                                  ? "NOW · VIRAL INSIGHT"
-                                  : "");
-                    return (
-                      <div
-                        className={`canvas-motion-card card-${mgType}`}
-                        dir="auto"
-                        style={{
-                          left: `${mx}%`,
-                          top: `${my}%`,
-                          transform: `translate(-50%, -50%) scale(${mScale})`,
-                          zIndex: videoLayerZ("motion", vp.motion_track_id) + 2,
-                        }}
-                        title="Drag to move Motion Graphic on canvas · Drag corner to resize · Click × to remove"
-                        onPointerDown={(e) => startMotionCanvasDrag(e, activeMotionCueIdx, "move")}
-                      >
-                        <span className="motion-card-dot" />
-                        <div className="motion-card-body">
-                          {subline && <span className="motion-card-sub">{subline}</span>}
-                          <span className="motion-card-text">{headline}</span>
-                        </div>
-                        <button
-                          type="button"
-                          className="motion-card-close"
-                          title="Remove motion graphic from this caption"
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            recordSnapshot();
-                            updateCueVisualPlan(activeMotionCueIdx, { motion_graphic: "none" });
-                          }}
-                        >
-                          ×
-                        </button>
-                        <span
-                          className="motion-card-resize"
-                          title="Drag to resize Motion Graphic"
-                          onPointerDown={(e) =>
-                            startMotionCanvasDrag(e, activeMotionCueIdx, "resize")
-                          }
-                        />
-                      </div>
-                    );
-                  })()}
-                  {currentCue && cueSubtitleVisible(currentCue) && (
-                    <div
-                      className={`caption-position ${draggingCanvasCaption ? "is-dragging" : ""}`}
-                      style={{
-                        top: `${style.y}%`,
-                        zIndex: videoLayerZ("subtitle", currentCue.track_id) + 1,
-                      }}
-                      title="Drag up/down to move subtitle · Drag corner handles to resize"
-                      onPointerDown={(e) => startCaptionCanvasDrag(e, "move")}
-                    >
-                    <div className="caption-box-interactive">
-                      <span
-                        className="caption-resize-handle nw"
-                        title="Drag to resize font size"
-                        onPointerDown={(e) => startCaptionCanvasDrag(e, "resize", "nw")}
-                      />
-                      <span
-                        className="caption-resize-handle ne"
-                        title="Drag to resize font size"
-                        onPointerDown={(e) => startCaptionCanvasDrag(e, "resize", "ne")}
-                      />
-                      <span
-                        className="caption-resize-handle sw"
-                        title="Drag to resize font size"
-                        onPointerDown={(e) => startCaptionCanvasDrag(e, "resize", "sw")}
-                      />
-                      <span
-                        className="caption-resize-handle se"
-                        title="Drag to resize font size"
-                        onPointerDown={(e) => startCaptionCanvasDrag(e, "resize", "se")}
-                      />
-                      <div
-                        ref={captionRef}
-                        className={`caption-line ${captionLines.length > 1 ? "multiline-caption" : ""}`}
-                        dir="auto"
-                        style={{
-                          fontFamily: `"${font}", sans-serif`,
-                          fontSize: `${style.size / 10.8}cqw`,
-                          fontWeight: fontWeight(font),
-                          transform: `scale(${captionScale})`,
-                        }}
-                      >
-                        {highlightBoxRect && cueIndex >= 0 && (
-                          <span
-                            aria-hidden="true"
-                            className={`sliding-highlight-box ${
-                              highlightBoxRect.animate ? "glide-active" : ""
-                            }`}
-                            style={{
-                              transform: `translate3d(${highlightBoxRect.x}px, ${highlightBoxRect.y}px, 0)`,
-                              width: `${highlightBoxRect.w}px`,
-                              height: `${highlightBoxRect.h}px`,
-                              backgroundColor:
-                                currentCue?.visual_plan?.highlight_color_override ||
-                                (SHOW_AI_DIRECTOR &&
-                                aiSettings.enableKineticText &&
-                                currentCue?.visual_plan?.emphasis_type === "shake_red"
-                                  ? "#FF2A2A"
-                                  : style.box),
-                              borderRadius: `${style.radius / 10.8}cqw`,
-                            }}
-                          />
-                        )}
-                        {captionLines.map((lineWords, lineIdx) => (
-                          <Fragment key={`line-${lineIdx}`}>
-                            {lineIdx > 0 && <br />}
-                            {lineWords.map(({ word, globalIndex }, wordIdxInLine) => {
-                              const isActive = globalIndex === activeWord;
-                              const empType =
-                                SHOW_AI_DIRECTOR && aiSettings.enableKineticText
-                                  ? currentCue?.visual_plan?.emphasis_type || "normal"
-                                  : "normal";
-                              const emojiIcon =
-                                SHOW_AI_DIRECTOR &&
-                                aiSettings.enableEmojis &&
-                                currentCue?.visual_plan?.emoji_or_icon
-                                  ? currentCue.visual_plan.emoji_or_icon
-                                  : "";
-                              return (
-                                <Fragment key={globalIndex}>
-                                  {wordIdxInLine > 0 && " "}
-                                  <span
-                                    ref={(el) => {
-                                      wordSpanRefs.current[globalIndex] = el;
-                                    }}
-                                    className={`caption-word-token ${
-                                      isActive
-                                        ? `highlight-word kinetic-${empType}`
-                                        : ""
-                                    }`}
-                                    style={{
-                                      color: isActive ? style.active : style.text,
-                                      WebkitTextStroke: `${style.width / 10.8}cqw ${style.stroke}`,
-                                    }}
-                                  >
-                                    {isActive && emojiIcon && (
-                                      <span
-                                        key={`${cueIndex}-${activeWord}-${emojiIcon}`}
-                                        className="floating-emoji-badge"
-                                      >
-                                        {emojiIcon}
-                                      </span>
-                                    )}
-                                    {word}
-                                  </span>
-                                </Fragment>
-                              );
-                            })}
-                          </Fragment>
-                        ))}
-                      </div>
-                    </div>
-                  </div>
-                  )}
-                  <span className="canvas-corner top-left" />
-                  <span className="canvas-corner top-right" />
-                  <span className="canvas-corner bottom-left" />
-                  <span className="canvas-corner bottom-right" />
+          }
+          previewSlot={
+            <>
+              <div className="editor-toolbar">
+                <div>
+                  <h1>
+                    Caption studio <span className="project-type">UNIFIED COMPOSITOR</span>
+                  </h1>
+                  <p>Darija Whisper + 10Hz Auto-Zoom + Chroma Key + Studio Cards & Peak SFX.</p>
                 </div>
-                <div className="canvas-dimensions">
-                  1080 × 1920 <span>•</span> PORTRAIT
-                </div>
-              </div>
-            </div>
-            <div className="preview-bottom">
-              <div className="chroma-status">
-                <span style={{ backgroundColor: style.bg === "transparent" ? "#eee" : style.bg }} />
-                {style.bg === "transparent" ? "Alpha preview" : "Chroma key ready"}
-              </div>
-              <div className="zoom-controls">
-                <button onClick={() => setZoom((z) => Math.max(60, z - 10))} aria-label="Zoom out">
-                  −
-                </button>
-                <span>{zoom}%</span>
-                <button onClick={() => setZoom((z) => Math.min(110, z + 10))} aria-label="Zoom in">
-                  +
-                </button>
-                <span className="zoom-divider" />
-                <button
-                  aria-label="Full screen preview"
-                  onClick={() => {
-                    if (document.fullscreenElement) void document.exitFullscreen();
-                    else
-                      void previewRef.current
-                        ?.requestFullscreen()
-                        .catch(() => notify("Fullscreen is unavailable in this preview."));
-                  }}
-                >
-                  <Icon name="expand" size={14} />
-                </button>
-              </div>
-            </div>
-          </div>
-          <section
-            className="timeline-panel"
-            style={{ "--timeline-h": `${timelineHeight}px` } as React.CSSProperties}
-          >
-            <div
-              className="timeline-resizer-h"
-              title="Drag to resize timeline height"
-              onPointerDown={(e) => startPanelResize(e, "timeline")}
-            />
-            <div className="playback-bar">
-              <div className="transport">
-                <button
-                  className="icon-button"
-                  aria-label="Previous edit point (Up Arrow)"
-                  title="Previous edit point (↑)"
-                  onClick={() => jumpEditPoint(-1)}
-                >
-                  <Icon name="back" size={16} />
-                </button>
-                <button
-                  className="play-button"
-                  aria-label={playing ? "Pause (Space / K)" : "Play (Space / L)"}
-                  title="Play / Pause (Space, J-K-L shuttle)"
-                  onClick={() => {
-                    setShuttleRate(1);
-                    if (time >= duration) seek(0);
-                    setPlaying(!playing);
-                  }}
-                >
-                  <Icon name={playing ? "pause" : "play"} size={17} />
-                </button>
-                <button
-                  className="icon-button"
-                  aria-label="Next edit point (Down Arrow)"
-                  title="Next edit point (↓)"
-                  onClick={() => jumpEditPoint(1)}
-                >
-                  <Icon name="forward" size={16} />
-                </button>
-                <div className="timecode">
-                  {stamp(time)}
-                  <span>/ {stamp(duration)}</span>
-                </div>
-                <div className="premiere-tools">
-                  <span className="tool-divider" />
-                  <button
-                    className="tool-pill shuttle-pill"
-                    title="Shuttle speed (J reverse · K stop · L forward · Shift+L 0.5x)"
-                    onClick={() => {
-                      const rates = [0.5, 1, 1.5, 2, 4];
-                      const next = rates[(rates.indexOf(shuttleRate) + 1) % rates.length] ?? 1;
-                      setShuttleRate(next);
-                    }}
-                  >
-                    {shuttleRate > 0 ? `${shuttleRate}x` : `${shuttleRate}x ◀`}
-                  </button>
-                  <button
-                    className="tool-pill"
-                    title="Razor / Split cue at playhead (Ctrl+K or C)"
-                    onClick={splitCueAtPlayhead}
-                  >
-                    ✂ Split
-                  </button>
-                  <button
-                    className="tool-pill"
-                    title="Insert new cue at playhead (N)"
-                    onClick={insertCueAtPlayhead}
-                  >
-                    + Cue
-                  </button>
-                  {SHOW_AI_DIRECTOR && (
-                    <>
-                      <button
-                        className="tool-pill motion-pill"
-                        title="Add or Suggest Motion Graphic for caption at playhead"
-                        onClick={addMotionAtPlayhead}
-                      >
-                        ✨ + Motion
-                      </button>
-                      <button
-                        className="tool-pill sfx-pill"
-                        title="Add Sound Effect (SFX) clip at playhead"
-                        onClick={() => addSfxAtPlayhead("whoosh")}
-                      >
-                        🔊 + SFX
-                      </button>
-                    </>
-                  )}
-                  <div className="track-add-dropdown-wrap">
+                <div className="editor-export-info">
+                  {isVideoSource && (
                     <button
                       type="button"
-                      className="tool-pill track-add-pill"
-                      title="Add a new Video or Audio track to the sequence"
-                      onClick={(e) => {
-                        const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-                        setTrackMenu((prev) =>
-                          prev ? null : { x: rect.left, y: rect.bottom + 4, trackId: null },
-                        );
-                      }}
+                      className={`aspect-button ${!bypassComposite && aiSettings.enableChromaKey ? "active-composite-pill" : ""}`}
+                      title="Toggle between Studio Room Composite and Original Unkeyed Video"
+                      onClick={() => setBypassComposite((v) => !v)}
                     >
-                      + Track ▾
-                    </button>
-                  </div>
-                  <button
-                    className="tool-pill"
-                    title="Expand height of all tracks (Shift+=) · Alt+Scroll over header"
-                    onClick={() => {
-                      resizeTracks(() => true, 12);
-                      notify("Expanded track heights (+)");
-                    }}
-                  >
-                    ↕ Expand
-                  </button>
-                  <button
-                    className="tool-pill"
-                    title="Collapse height of all tracks (Shift+-)"
-                    onClick={() => {
-                      resizeTracks(() => true, -12);
-                      notify("Collapsed track heights (-)");
-                    }}
-                  >
-                    ≡ Small
-                  </button>
-                  <button
-                    className="tool-pill"
-                    title="Merge selected cue with next (Ctrl+J)"
-                    onClick={mergeWithNextCue}
-                  >
-                    Merge
-                  </button>
-                  <button
-                    className="tool-pill"
-                    title="Select all subtitle cues (Ctrl+A) · Or hold left-click on caption track to box-select"
-                    onClick={selectAllCues}
-                  >
-                    Select All
-                  </button>
-                  <button
-                    className="tool-pill"
-                    title="Delete selected cue(s) (Del) · Hold Shift for Ripple Delete (Shift+Del)"
-                    onClick={(e) => deleteSelectedCue(e.shiftKey)}
-                  >
-                    {selectedCues.length > 1 ? `Del (${selectedCues.length})` : "Del"}
-                  </button>
-                  {cues.length > 0 && (
-                    <button
-                      className="tool-pill danger-pill"
-                      title="Remove all subtitle cues from timeline (Ctrl+Z to undo)"
-                      onClick={clearAllCues}
-                    >
-                      Clear All
+                      {bypassComposite
+                        ? "🟩 Original"
+                        : aiSettings.enableChromaKey
+                          ? "🏠 Composite"
+                          : "🎥 Speaker"}
                     </button>
                   )}
-                  <span className="tool-divider" />
-                  <button
-                    className={`tool-pill ${snapEnabled ? "active" : ""}`}
-                    title="Toggle timeline magnetic snapping (S)"
-                    onClick={() => setSnapEnabled((v) => !v)}
-                  >
-                    Snap
-                  </button>
-                  <button
-                    className={`tool-pill ${loopEnabled ? "active" : ""}`}
-                    title="Toggle loop playback (Ctrl+L)"
-                    onClick={() => setLoopEnabled((v) => !v)}
-                  >
-                    Loop
-                  </button>
-                  <button
-                    className={`tool-pill ${inPoint !== null ? "active" : ""}`}
-                    title="Mark In point at playhead (I)"
-                    onClick={() => setInPoint(Number(time.toFixed(2)))}
-                  >
-                    {inPoint !== null ? `I:${stamp(inPoint)}` : "In [I]"}
-                  </button>
-                  <button
-                    className={`tool-pill ${outPoint !== null ? "active" : ""}`}
-                    title="Mark Out point at playhead (O)"
-                    onClick={() => setOutPoint(Number(time.toFixed(2)))}
-                  >
-                    {outPoint !== null ? `O:${stamp(outPoint)}` : "Out [O]"}
-                  </button>
-                  {(inPoint !== null || outPoint !== null) && (
+                  {isVideoSource && (
                     <button
-                      className="tool-pill"
-                      title="Clear In & Out points (Ctrl+Shift+X)"
+                      type="button"
+                      className={`aspect-button ${aiSettings.enableChromaKey ? "active-composite-pill" : ""}`}
+                      title="Toggle Live Green-Screen Chroma Key"
                       onClick={() => {
-                        setInPoint(null);
-                        setOutPoint(null);
+                        const next = !aiSettings.enableChromaKey;
+                        updateAISetting("enableChromaKey", next);
+                        setBypassComposite(false);
+                        notify(next ? "🟩 Live Chroma Key ON" : "Live Chroma Key OFF");
                       }}
                     >
-                      ×
+                      {aiSettings.enableChromaKey ? "🟩 Key: ON" : "🟩 Key: OFF"}
                     </button>
                   )}
-                </div>
-              </div>
-              <div className="playback-right">
-                <button
-                  className="tool-pill"
-                  title="Zoom timeline out (-)"
-                  onClick={() => setTimelineZoom((z) => Math.max(1, Number((z / 1.4).toFixed(2))))}
-                >
-                  −
-                </button>
-                <button
-                  className="tool-pill"
-                  title="Fit timeline to sequence (\)"
-                  onClick={() => setTimelineZoom(1)}
-                >
-                  {Math.round(timelineZoom * 100)}%
-                </button>
-                <button
-                  className="tool-pill"
-                  title="Zoom timeline in (=)"
-                  onClick={() => setTimelineZoom((z) => Math.min(8, Number((z * 1.4).toFixed(2))))}
-                >
-                  +
-                </button>
-                <span className="space-key" title="J-K-L shuttle · Space play/pause">
-                  J K L
-                </span>
-                <button
-                  className={`icon-button ${muted ? "muted" : ""}`}
-                  aria-label={muted ? "Unmute audio (M)" : "Mute audio (M)"}
-                  title="Mute / Unmute (M)"
-                  onClick={() => setMuted(!muted)}
-                >
-                  <Icon name="volume" size={17} />
-                  {muted && <span className="mute-slash" />}
-                </button>
-              </div>
-            </div>
-            <div
-              ref={timelineScrollRef}
-              className="timeline-scroll"
-              onWheel={(e) => {
-                if (e.altKey || e.ctrlKey) {
-                  e.preventDefault();
-                  setTimelineZoom((z) =>
-                    e.deltaY < 0
-                      ? Math.min(8, Number((z * 1.25).toFixed(2)))
-                      : Math.max(1, Number((z / 1.25).toFixed(2))),
-                  );
-                }
-              }}
-            >
-              <div className="timeline-inner" style={{ width: `${timelineZoom * 100}%` }}>
-                <div
-                  className="timeline-ruler"
-                  onPointerDown={startScrubDrag}
-                  title="Click or drag to scrub playhead"
-                >
-                  <span className="ruler-track-spacer" style={{ width: TRACK_HEADER_W, position: "relative" }}>
-<i className="header-w-resizer" title="Drag to resize track header width" onPointerDown={(e) => { e.stopPropagation(); e.preventDefault(); const x0 = e.clientX; const w0 = headerW; const mv = (ev: PointerEvent) => setHeaderW(Math.max(110, Math.min(360, w0 + ev.clientX - x0))); const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); }; window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up); }} />
-                    PREMIERE NLE
-                  </span>
-                  <div className="ruler-ticks">
-                    {(() => {
-                      const ticks = Math.max(2, Math.min(16, Math.round(8 * timelineZoom)));
-                      return Array.from({ length: ticks }, (_, i) => (
-                        <span key={i}>{stamp((duration * i) / (ticks - 1)).slice(0, 5)}</span>
-                      ));
-                    })()}
-                  </div>
-                </div>
-                <div
-                  ref={tracksRef}
-                  className="tracks nle-multitrack"
-                  onPointerDown={(e) => {
-                    if (e.shiftKey) startWordTrackMarqueeDrag(e);
-                    else startScrubDrag(e);
-                  }}
-                  onContextMenu={(e) => {
-                    if ((e.target as HTMLElement).closest(".nle-track-header")) return;
-                    e.preventDefault();
-                    setTrackMenu({ x: e.clientX, y: e.clientY, trackId: null });
-                  }}
-                >
-                  {(inPoint !== null || outPoint !== null) && (
-                    <div
-                      className="inout-range"
-                      style={{
-                        left: `calc(${TRACK_HEADER_W}px + (100% - ${TRACK_HEADER_W}px) * ${(inPoint ?? 0) / duration})`,
-                        width: `calc((100% - ${TRACK_HEADER_W}px) * ${Math.max(0.05, (outPoint ?? duration) - (inPoint ?? 0)) / duration})`,
-                      }}
-                    >
-                      {inPoint !== null && <span className="inout-badge in">I</span>}
-                      {outPoint !== null && <span className="inout-badge out">O</span>}
-                    </div>
-                  )}
-
-                  {/* VIDEO TRACKS (Higher V numbers on top, exactly like Adobe Premiere Pro) */}
-                  {videoTracks
-                    .slice()
-                    .reverse()
-                    .map((track) => {
-                      const tag = trackTag(track);
-                      const isSel = selectedTrackLayer === track.id;
-                      const isCompact = track.height < 30;
-                      return (
-                        <div
-                          key={track.id}
-                          data-row-track-id={track.id} className={`nle-track-row track-video track-${track.kind} ${isSel ? "track-selected" : ""} ${track.locked ? "is-locked" : ""} ${track.hidden ? "is-hidden" : ""}`}
-                          style={{ height: track.height }}
-                          onClick={() => setSelectedTrackLayer(track.id)}
-                        >
-                          <div
-                            className="nle-track-header"
-                            style={{ width: TRACK_HEADER_W }}
-                            title="Double-click to expand/collapse · Alt+Scroll to resize height"
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onDoubleClick={(e) => {
-                              e.stopPropagation();
-                              updateTrack(track.id, { height: track.height > 55 ? 26 : 110 });
-                            }}
-                            onWheel={(e) => {
-                              if (e.altKey) {
-                                e.preventDefault();
-                                e.stopPropagation();
-                                updateTrack(track.id, {
-                                  height: Math.max(
-                                    TRACK_MIN_H,
-                                    Math.min(TRACK_MAX_H, track.height + (e.deltaY < 0 ? 14 : -14)),
-                                  ),
-                                });
-                              }
-                            }}
-                            onContextMenu={(e) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setTrackMenu({ x: e.clientX, y: e.clientY, trackId: track.id });
-                            }}
-                          >
-                            <span className="nle-track-grip" title="Drag to reorder track" onPointerDown={(e) => startTrackReorder(e, track.id)}>?</span>`n                            <span className={`nle-track-tag ${track.kind}`}>{tag}</span>
-                            <div className="nle-track-title-wrap">
-                              {renamingTrackId === track.id ? (
-                                <input
-                                  autoFocus
-                                  className="nle-track-rename-input"
-                                  defaultValue={track.name}
-                                  onBlur={(e) => {
-                                    updateTrack(track.id, {
-                                      name: e.target.value.trim() || track.name,
-                                    });
-                                    setRenamingTrackId(null);
-                                  }}
-                                  onKeyDown={(e) => {
-                                    if (e.key === "Enter" || e.key === "Escape") {
-                                      (e.target as HTMLInputElement).blur();
-                                    }
-                                  }}
-                                />
-                              ) : (
-                                <span
-                                  className="nle-track-name"
-                                  title="Double-click to rename"
-                                  onDoubleClick={() => setRenamingTrackId(track.id)}
-                                >
-                                  {track.name}
-                                </span>
-                              )}
-                            </div>
-                            <div className="nle-track-ctrl-group">
-                              <button
-                                type="button"
-                                className={`nle-hdr-btn lock-btn ${track.locked ? "active" : ""}`}
-                                title={
-                                  track.locked
-                                    ? "Unlock Track (Shift+Click all)"
-                                    : "Lock Track (Shift+Click all)"
-                                }
-                                onClick={(e) => toggleTrackFlag(e, track.id, "locked")}
-                              >
-                                {track.locked ? "🔒" : "🔓"}
-                              </button>
-                              <button
-                                type="button"
-                                className={`nle-hdr-btn eye-btn ${track.hidden ? "active-off" : ""}`}
-                                title={
-                                  track.hidden
-                                    ? "Show Track Output (Shift+Click all)"
-                                    : "Hide Track Output (Shift+Click all)"
-                                }
-                                onClick={(e) => toggleTrackFlag(e, track.id, "hidden")}
-                              >
-                                {track.hidden ? "🚫" : "👁️"}
-                              </button>
-                              <button
-                                type="button"
-                                className="nle-hdr-btn menu-btn"
-                                title="Track options..."
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  const r = (
-                                    e.currentTarget as HTMLElement
-                                  ).getBoundingClientRect();
-                                  setTrackMenu({
-                                    x: r.right + 4,
-                                    y: r.top,
-                                    trackId: track.id,
-                                  });
-                                }}
-                              >
-                                ⋮
-                              </button>
-                            </div>
-                            <div
-                              className="nle-track-height-resizer"
-                              title="Drag up/down to make track smaller or taller (Alt+Scroll)"
-                              onPointerDown={(e) => startTrackHeightDrag(e, track.id)}
-                            />
-                          </div>
-                          <div
-                            className={`nle-track-lane lane-${track.kind} ${track.locked ? "lane-locked" : ""} ${track.hidden ? "lane-hidden" : ""} ${dropTargetTrackId === track.id ? "lane-drop-target" : ""}`}
-                            data-track-id={track.id}
-                            data-track-kind={track.kind}
-                            onPointerDown={(e) => {
-                              if (track.kind === "subtitle") startWordTrackMarqueeDrag(e);
-                              else startScrubDrag(e);
-                            }}
-                          >
-                            {track.kind === "subtitle" && marqueeBox && (
-                              <div
-                                className="marquee-selection-box"
-                                style={{
-                                  left: `${marqueeBox.leftPct}%`,
-                                  width: `${marqueeBox.widthPct}%`,
-                                }}
-                              />
-                            )}
-
-                            {/* Subtitle Cue blocks on this track */}
-                            {track.kind === "subtitle" &&
-                              cues.map((cue, i) => {
-                                if (resolveTrackId("subtitle", cue.track_id) !== track.id)
-                                  return null;
-                                const isBlockSelected =
-                                  cueIndex === i || selectedCue === i || selectedCues.includes(i);
-                                return (
-                                  <div
-                                    key={`sub-${i}`}
-                                    className={`word-block ${isBlockSelected ? "active-block" : ""} ${selectedCues.includes(i) && selectedCues.length > 1 ? "multi-selected" : ""} ${draggingCue === i ? "dragging" : ""}`}
-                                    dir="auto"
-                                    style={{
-                                      left: `${(cue.start / duration) * 100}%`,
-                                      width: `${((cue.end - cue.start) / duration) * 100}%`,
-                                      height: Math.max(18, track.height - 6),
-                                    }}
-                                    title={`${cue.text} (${stamp(cue.start)} → ${stamp(cue.end)}) · Drag to move, edges to trim, drag up/down between tracks`}
-                                    onPointerDown={(e) =>
-                                      startCuePointerDrag(e, i, "move", "subtitle")
-                                    }
-                                    onDoubleClick={(e) => {
-                                      e.stopPropagation();
-                                      setSelectedCue(i);
-                                      setSelectedCues([i]);
-                                      cueTextRefs.current[i]?.focus();
-                                      cueTextRefs.current[i]?.select();
-                                    }}
-                                  >
-                                    <span
-                                      className="trim-handle start"
-                                      title="Trim In point"
-                                      onPointerDown={(e) =>
-                                        startCuePointerDrag(e, i, "trim-start", "subtitle")
-                                      }
-                                    />
-                                    <span className="word-block-text">{cue.text}</span>
-                                    {!isCompact && (
-                                      <span className="word-block-duration">
-                                        {(cue.end - cue.start).toFixed(1)}s
-                                      </span>
-                                    )}
-                                    <span
-                                      className="trim-handle end"
-                                      title="Trim Out point"
-                                      onPointerDown={(e) =>
-                                        startCuePointerDrag(e, i, "trim-end", "subtitle")
-                                      }
-                                    />
-                                  </div>
-                                );
-                              })}
-
-                            {/* Motion FX clips on this track */}
-                            {track.kind === "motion" &&
-                              cues.map((cue, i) => {
-                                const vp = cue.visual_plan;
-                                if (!vp || !vp.motion_graphic || vp.motion_graphic === "none")
-                                  return null;
-                                if (resolveTrackId("motion", vp.motion_track_id) !== track.id)
-                                  return null;
-                                const mStart = vp.motion_start ?? cue.start;
-                                const mEnd = vp.motion_end ?? cue.end;
-                                const isSel = selectedCue === i && selectedTrackLayer === track.id;
-                                return (
-                                  <div
-                                    key={`motion-${i}`}
-                                    className={`nle-clip-block motion-clip ${isSel ? "active-clip" : ""} ${!aiSettings.enableMotionGraphics ? "muted-clip" : ""}`}
-                                    style={{
-                                      left: `${(mStart / duration) * 100}%`,
-                                      width: `${(Math.max(0.15, mEnd - mStart) / duration) * 100}%`,
-                                      height: Math.max(18, track.height - 6),
-                                    }}
-                                    title={`Motion FX: ${vp.graphic_text || vp.motion_graphic} (${stamp(mStart)} → ${stamp(mEnd)}) · Drag to move, edges to trim`}
-                                    onPointerDown={(e) =>
-                                      startSubTrackClipDrag(e, i, "motion", "move")
-                                    }
-                                    onDoubleClick={(e) => {
-                                      e.stopPropagation();
-                                      setSelectedCue(i);
-                                      setOpenMotionGalleryCue(i);
-                                    }}
-                                  >
-                                    <span
-                                      className="trim-handle start"
-                                      title="Trim Motion In point"
-                                      onPointerDown={(e) =>
-                                        startSubTrackClipDrag(e, i, "motion", "trim-start")
-                                      }
-                                    />
-                                    <span className="nle-clip-label">
-                                      ✨ {vp.graphic_text || vp.motion_graphic.replace("_", " ")}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      className="nle-clip-del"
-                                      title="Remove Motion Graphic from sequence"
-                                      onPointerDown={(e) => e.stopPropagation()}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        recordSnapshot();
-                                        updateCueVisualPlan(i, { motion_graphic: "none" });
-                                        notify(`Removed Motion Graphic from Cue #${i + 1}`);
-                                      }}
-                                    >
-                                      ×
-                                    </button>
-                                    <span
-                                      className="trim-handle end"
-                                      title="Trim Motion Out point"
-                                      onPointerDown={(e) =>
-                                        startSubTrackClipDrag(e, i, "motion", "trim-end")
-                                      }
-                                    />
-                                  </div>
-                                );
-                              })}
-
-                            {/* B-Roll clips on this track */}
-                            {track.kind === "broll" &&
-                              cues.map((cue, i) => {
-                                if (!cueHasBroll(cue)) return null;
-                                if (
-                                  resolveTrackId("broll", cue.visual_plan?.broll_track_id) !==
-                                  track.id
-                                )
-                                  return null;
-                                const isSel = selectedCue === i && selectedTrackLayer === track.id;
-                                return (
-                                  <div
-                                    key={`broll-${i}`}
-                                    className={`nle-clip-block broll-clip ${isSel ? "active-clip" : ""}`}
-                                    style={{
-                                      left: `${(cue.start / duration) * 100}%`,
-                                      width: `${((cue.end - cue.start) / duration) * 100}%`,
-                                      height: Math.max(18, track.height - 6),
-                                    }}
-                                    title={`B-Roll: ${cue.visual_plan?.broll_query || "Stock Clip"} (${stamp(cue.start)} → ${stamp(cue.end)})`}
-                                    onPointerDown={(e) => {
-                                      setSelectedTrackLayer(track.id);
-                                      startCuePointerDrag(e, i, "move", "broll");
-                                    }}
-                                  >
-                                    <span
-                                      className="trim-handle start"
-                                      onPointerDown={(e) =>
-                                        startCuePointerDrag(e, i, "trim-start", "broll")
-                                      }
-                                    />
-                                    <span className="nle-clip-label">
-                                      🎬 {cue.visual_plan?.broll_query || `B-Roll #${i + 1}`}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      className="nle-clip-del"
-                                      title="Remove B-Roll"
-                                      onPointerDown={(e) => e.stopPropagation()}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        recordSnapshot();
-                                        setCues((cs) =>
-                                          cs.map((c, j) =>
-                                            j === i
-                                              ? {
-                                                  ...c,
-                                                  broll_preview_url: undefined,
-                                                  visual_plan: c.visual_plan
-                                                    ? { ...c.visual_plan, broll_query: "" }
-                                                    : undefined,
-                                                }
-                                              : c,
-                                          ),
-                                        );
-                                      }}
-                                    >
-                                      ×
-                                    </button>
-                                    <span
-                                      className="trim-handle end"
-                                      onPointerDown={(e) =>
-                                        startCuePointerDrag(e, i, "trim-end", "broll")
-                                      }
-                                    />
-                                  </div>
-                                );
-                              })}
-                          </div>
-                        </div>
-                      );
-                    })}
-
-                  {/* PREMIERE PRO AUDIO / VIDEO SPLIT BAR */}
-                  <div className="nle-tracks-split-divider">
-                    <div
-                      className="nle-split-spacer"
-                      style={{ width: TRACK_HEADER_W }}
-                    >
-                      <span>A / V SPLIT</span>
-                      <div className="nle-split-actions">
-                        <button
-                          type="button"
-                          className="nle-split-add-btn"
-                          title="Add Video Track"
-                          onClick={() => addTrack("subtitle")}
-                        >
-                          +V
-                        </button>
-                        <button
-                          type="button"
-                          className="nle-split-add-btn"
-                          title="Add Audio Track"
-                          onClick={() => addTrack("sfx")}
-                        >
-                          +A
-                        </button>
-                      </div>
-                    </div>
-                    <div className="nle-split-bar" />
-                  </div>
-
-                  {/* AUDIO TRACKS (A1, A2, A3... ordered top-to-bottom) */}
-                  {audioTracks.map((track) => {
-                    const tag = trackTag(track);
-                    const isSel = selectedTrackLayer === track.id;
-                    return (
-                      <div
-                        key={track.id}
-                        data-row-track-id={track.id} className={`nle-track-row track-audio track-${track.kind} ${isSel ? "track-selected" : ""} ${track.locked ? "is-locked" : ""} ${track.muted ? "is-muted" : ""} ${track.solo ? "is-solo" : ""}`}
-                        style={{ height: track.height }}
-                        onClick={() => setSelectedTrackLayer(track.id)}
-                      >
-                        <div
-                          className="nle-track-header"
-                          style={{ width: TRACK_HEADER_W }}
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            setTrackMenu({ x: e.clientX, y: e.clientY, trackId: track.id });
-                          }}
-                        >
-                          <span className="nle-track-grip" title="Drag to reorder track" onPointerDown={(e) => startTrackReorder(e, track.id)}>?</span>`n                          <span className={`nle-track-tag ${track.kind}`}>{tag}</span>
-                          <div className="nle-track-title-wrap">
-                            {renamingTrackId === track.id ? (
-                              <input
-                                autoFocus
-                                className="nle-track-rename-input"
-                                defaultValue={track.name}
-                                onBlur={(e) => {
-                                  updateTrack(track.id, {
-                                    name: e.target.value.trim() || track.name,
-                                  });
-                                  setRenamingTrackId(null);
-                                }}
-                                onKeyDown={(e) => {
-                                  if (e.key === "Enter" || e.key === "Escape") {
-                                    (e.target as HTMLInputElement).blur();
-                                  }
-                                }}
-                              />
-                            ) : (
-                              <span
-                                className="nle-track-name"
-                                title="Double-click to rename"
-                                onDoubleClick={() => setRenamingTrackId(track.id)}
-                              >
-                                {track.name}
-                              </span>
-                            )}
-                          </div>
-                          <div className="nle-track-ctrl-group">
-                            <button
-                              type="button"
-                              className={`nle-hdr-btn lock-btn ${track.locked ? "active" : ""}`}
-                              title={
-                                track.locked
-                                  ? "Unlock Track (Shift+Click all)"
-                                  : "Lock Track (Shift+Click all)"
-                              }
-                              onClick={(e) => toggleTrackFlag(e, track.id, "locked")}
-                            >
-                              {track.locked ? "🔒" : "🔓"}
-                            </button>
-                            <button
-                              type="button"
-                              className={`nle-hdr-btn mute-btn ${track.muted ? "active" : ""}`}
-                              title="Mute Track (Shift+Click all)"
-                              onClick={(e) => toggleTrackFlag(e, track.id, "muted")}
-                            >
-                              M
-                            </button>
-                            <button
-                              type="button"
-                              className={`nle-hdr-btn solo-btn ${track.solo ? "active" : ""}`}
-                              title="Solo Track (Shift+Click all)"
-                              onClick={(e) => toggleTrackFlag(e, track.id, "solo")}
-                            >
-                              S
-                            </button>
-                            <button
-                              type="button"
-                              className="nle-hdr-btn menu-btn"
-                              title="Track options..."
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                const r = (
-                                  e.currentTarget as HTMLElement
-                                ).getBoundingClientRect();
-                                setTrackMenu({
-                                  x: r.right + 4,
-                                  y: r.top,
-                                  trackId: track.id,
-                                });
-                              }}
-                            >
-                              ⋮
-                            </button>
-                          </div>
-                          <div
-                            className="nle-track-height-resizer"
-                            title="Drag up/down to resize track height (Alt+Scroll)"
-                            onPointerDown={(e) => startTrackHeightDrag(e, track.id)}
-                          />
-                        </div>
-                        <div
-                          className={`nle-track-lane lane-${track.kind} ${track.locked ? "lane-locked" : ""} ${track.muted ? "lane-muted" : ""} ${dropTargetTrackId === track.id ? "lane-drop-target" : ""}`}
-                          data-track-id={track.id}
-                          data-track-kind={track.kind}
-                          onPointerDown={startScrubDrag}
-                        >
-                          {/* Voice Track Clips */}
-                          {track.kind === "voice" &&
-                            (!audioFile || voiceTrackId !== track.id ? (
-                              <button
-                                type="button"
-                                className="nle-empty-voice-btn"
-                                onPointerDown={(e) => e.stopPropagation()}
-                                onClick={() => {
-                                  setVoiceTrackId(track.id);
-                                  audioInput.current?.click();
-                                }}
-                              >
-                                Empty Voice Track · Click to Add Voice Audio (.MP3 / .WAV)
-                              </button>
-                            ) : (
-                              (() => {
-                                const vStart = voiceClipRange?.start ?? 0;
-                                const vEnd = voiceClipRange?.end ?? duration;
-                                return (
-                                  <div
-                                    className={`nle-clip-block voice-clip ${isSel ? "active-clip" : ""}`}
-                                    style={{
-                                      left: `${(vStart / duration) * 100}%`,
-                                      width: `${(Math.max(0.2, vEnd - vStart) / duration) * 100}%`,
-                                      height: Math.max(18, track.height - 6),
-                                    }}
-                                    title={`Voice: ${audioFile.name} (${stamp(vStart)} → ${stamp(vEnd)}) · Drag to move, edges to trim`}
-                                    onPointerDown={(e) => startVoiceClipDrag(e, "move")}
-                                  >
-                                    <span
-                                      className="trim-handle start"
-                                      title="Trim Voice Start"
-                                      onPointerDown={(e) => startVoiceClipDrag(e, "trim-start")}
-                                    />
-                                    <div className="voice-clip-waveform">
-                                      {Array.from({ length: 90 }, (_, k) => (
-                                        <i
-                                          key={k}
-                                          style={{
-                                            height: `${Math.max(4, Math.min(track.height - 10, 6 + Math.abs(Math.sin(k * 1.7) * Math.cos(k * 0.34)) * 18))}px`,
-                                            opacity:
-                                              vStart + (k / 90) * (vEnd - vStart) <= time
-                                                ? 1
-                                                : 0.42,
-                                          }}
-                                        />
-                                      ))}
-                                    </div>
-                                    <span className="voice-clip-title">🎙️ {audioFile.name}</span>
-                                    <button
-                                      type="button"
-                                      className="nle-clip-del"
-                                      title="Remove Voice from sequence"
-                                      onPointerDown={(e) => e.stopPropagation()}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        removeAudioFromSequence();
-                                      }}
-                                    >
-                                      ×
-                                    </button>
-                                    <span
-                                      className="trim-handle end"
-                                      title="Trim Voice End"
-                                      onPointerDown={(e) => startVoiceClipDrag(e, "trim-end")}
-                                    />
-                                  </div>
-                                );
-                              })()
-                            ))}
-
-                          {/* SFX Clips on this track */}
-                          {track.kind === "sfx" &&
-                            cues.map((cue, i) => {
-                              const vp = cue.visual_plan;
-                              if (!vp || !vp.sfx_trigger || vp.sfx_trigger === "none") return null;
-                              if (resolveTrackId("sfx", vp.sfx_track_id) !== track.id) return null;
-                              const sStart = vp.sfx_start ?? cue.start;
-                              const sEnd =
-                                vp.sfx_end ??
-                                Math.min(
-                                  duration,
-                                  Math.max(sStart + 0.35, Math.min(cue.end, sStart + 0.65)),
-                                );
-                              const isCueSel =
-                                selectedCue === i && selectedTrackLayer === track.id;
-                              return (
-                                <div
-                                  key={`sfx-${i}`}
-                                  className={`nle-clip-block sfx-clip sfx-${vp.sfx_trigger} ${isCueSel ? "active-clip" : ""} ${!aiSettings.enableSfx ? "muted-clip" : ""}`}
-                                  style={{
-                                    left: `${(sStart / duration) * 100}%`,
-                                    width: `${(Math.max(0.18, sEnd - sStart) / duration) * 100}%`,
-                                    height: Math.max(18, track.height - 6),
-                                  }}
-                                  title={`SFX: ${vp.sfx_trigger.toUpperCase()} (${stamp(sStart)} → ${stamp(sEnd)}) · Click to preview, drag to move/trim`}
-                                  onPointerDown={(e) => {
-                                    playSfxPreview(vp.sfx_trigger, aiSettings.sfxVolumeDb);
-                                    startSubTrackClipDrag(e, i, "sfx", "move");
-                                  }}
-                                  onDoubleClick={(e) => {
-                                    e.stopPropagation();
-                                    const order: SfxTriggerType[] = [
-                                      "whoosh",
-                                      "pop",
-                                      "cash",
-                                      "error",
-                                      "click",
-                                    ];
-                                    const nextSfx =
-                                      order[(order.indexOf(vp.sfx_trigger) + 1) % order.length] ||
-                                      "whoosh";
-                                    recordSnapshot();
-                                    updateCueVisualPlan(i, { sfx_trigger: nextSfx });
-                                    playSfxPreview(nextSfx, aiSettings.sfxVolumeDb);
-                                    notify(
-                                      `Changed SFX on Cue #${i + 1} to ${nextSfx.toUpperCase()}`,
-                                    );
-                                  }}
-                                >
-                                  <span
-                                    className="trim-handle start"
-                                    title="Trim SFX In point"
-                                    onPointerDown={(e) =>
-                                      startSubTrackClipDrag(e, i, "sfx", "trim-start")
-                                    }
-                                  />
-                                  <span className="nle-clip-label">
-                                    🔊 {vp.sfx_trigger.toUpperCase()}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    className="nle-clip-del"
-                                    title="Remove SFX from sequence"
-                                    onPointerDown={(e) => e.stopPropagation()}
-                                    onClick={(e) => {
-                                      e.stopPropagation();
-                                      recordSnapshot();
-                                      updateCueVisualPlan(i, { sfx_trigger: "none" });
-                                      notify(`Removed SFX from Cue #${i + 1}`);
-                                    }}
-                                  >
-                                    ×
-                                  </button>
-                                  <span
-                                    className="trim-handle end"
-                                    title="Trim SFX Out point"
-                                    onPointerDown={(e) =>
-                                      startSubTrackClipDrag(e, i, "sfx", "trim-end")
-                                    }
-                                  />
-                                </div>
-                              );
-                            })}
-                        </div>
-                      </div>
-                    );
-                  })}
-
-                  <div
-                    className="playhead"
-                    style={{
-                      left: `calc(${TRACK_HEADER_W}px + (100% - ${TRACK_HEADER_W}px) * ${time / duration})`,
+                  <button
+                    type="button"
+                    className="aspect-button"
+                    title="Switch Sequence Aspect Ratio (9:16 → 16:9 → 1:1)"
+                    onClick={() => {
+                      const nextPreset: AspectRatio =
+                        activeSeqAspectLabel === "9:16"
+                          ? "16:9"
+                          : activeSeqAspectLabel === "16:9"
+                            ? "1:1"
+                            : "9:16";
+                      const dims = presetDimensions(nextPreset);
+                      batchUpdateAISettings(dims);
+                      notify(`Sequence format: ${dims.seqAspect} (${dims.seqWidth} × ${dims.seqHeight} pixels)`);
                     }}
                   >
+                    <Icon name="screen" size={13} />
+                    {activeSeqAspectLabel}
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label="Undo change"
+                    title="Undo (Ctrl+Z)"
+                    onClick={() => nleShortcutActionsRef.current?.onUndo()}
+                  >
+                    <Icon name="undo" size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-button"
+                    aria-label="Redo change"
+                    title="Redo (Ctrl+Shift+Z)"
+                    onClick={() => nleShortcutActionsRef.current?.onRedo()}
+                  >
+                    <Icon name="redo" size={15} />
+                  </button>
+                  <span className="resolution">
                     <span />
-                  </div>
+                    {activeSeqWidth} × {activeSeqHeight} <b>·</b> {activeSeqFps} FPS
+                  </span>
+                  <span
+                    className={`export-status ${rendering ? "is-rendering" : exportStatus}`}
+                    role="status"
+                  >
+                    <i />
+                    {rendering
+                      ? `Rendering · ${Math.floor(progress)}%`
+                      : exportStatus === "complete"
+                        ? "Export complete"
+                        : exportStatus === "error"
+                          ? "Export failed · Try again"
+                          : "Ready to export"}
+                  </span>
                 </div>
               </div>
-            </div>
-
-            {/* PREMIERE PRO TRACK CONTEXT MENU POPUP */}
-            {trackMenu && (
-              <>
-                <div
-                  className="nle-context-menu-backdrop"
-                  onClick={() => setTrackMenu(null)}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setTrackMenu(null);
+              <div
+                ref={canvasAreaRef}
+                className="preview-stage-host"
+                style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}
+              >
+                <PreviewMonitor
+                  videoRef={speakerVideoRef}
+                  isPlaying={playing}
+                  onTogglePlay={handleTogglePlayMonitor}
+                  onStepFrame={handleStepFrameMonitor}
+                  chromaSettings={{
+                    enabled: Boolean(aiSettings.enableChromaKey),
+                    previewMode: aiSettings.gsPreviewMode,
+                    qualityMode: aiSettings.gsQualityMode,
+                    splitPos: aiSettings.gsSplitPos,
+                    keyColorHex: chromaKeyColor,
+                    similarity: chromaSimilarity,
+                    blend: aiSettings.chromaBlend,
+                    spillSuppression: aiSettings.chromaSpill,
+                    edgeChoke: aiSettings.chromaChoke,
+                    edgeBlur: aiSettings.chromaBlur,
+                    denoise: aiSettings.chromaDenoise,
+                    enableShadow: aiSettings.enableSpeakerShadow,
+                    fgBrightness: aiSettings.fgBrightness,
+                    fgContrast: aiSettings.fgContrast,
+                    fgExposure: aiSettings.fgExposure,
+                    fgSaturation: aiSettings.fgSaturation,
+                    fgVibrance: aiSettings.fgVibrance,
+                    fgTemperature: aiSettings.fgTemperature,
+                    fgTint: aiSettings.fgTint,
+                    fgHighlights: aiSettings.fgHighlights,
+                    fgShadows: aiSettings.fgShadows,
+                    fgSkinPreserve: aiSettings.fgSkinPreserve,
+                    fgHighlightColor: aiSettings.fgHighlightColor,
+                    fgShadowColor: aiSettings.fgShadowColor,
+                    fgSplitTone: aiSettings.fgSplitTone,
+                    fgLightWrap: aiSettings.fgLightWrap,
+                    fgRimLight: aiSettings.fgRimLight,
+                    fgDepthContrast: aiSettings.fgDepthContrast,
+                    fgShadowOpacity: aiSettings.fgShadowOpacity,
+                    fgShadowBlur: aiSettings.fgShadowBlur,
+                    fgShadowAngle: aiSettings.fgShadowAngle,
+                    fgShadowDistance: aiSettings.fgShadowDistance,
+                    fgScale: aiSettings.fgScale,
+                    fgPosX: aiSettings.fgPosX,
+                    fgPosY: aiSettings.fgPosY,
+                    fgRotation: aiSettings.fgRotation,
+                    fgAmbientHex: aiSettings.fgAmbientHex,
+                    fgAmbientIntensity: aiSettings.fgAmbientIntensity,
+                    fgLightSpill: aiSettings.fgLightSpill,
+                    fgAtmosphere: aiSettings.fgAtmosphere,
                   }}
+                  styleSettings={style}
+                  subtitleFont={font}
+                  aiSettings={aiSettings}
+                  backgrounds={backgrounds}
+                  apiBase={API_BASE}
+                  bypassComposite={bypassComposite}
+                  onRequestBackendRender={({ enableClientExportFallback, sequenceId }) =>
+                    void renderVideo({
+                      enableClientExportFallback,
+                      sequenceId,
+                      preserveSceneBackground: true,
+                    })
+                  }
                 />
-                <div
-                  className="nle-track-context-menu"
-                  style={{ left: trackMenu.x, top: trackMenu.y }}
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <div className="nle-cm-header">
-                    {trackMenu.trackId ? (
-                      <>
-                        Track{" "}
-                        <b>
-                          {trackTag(trackById(trackMenu.trackId)!)} ·{" "}
-                          {trackById(trackMenu.trackId)?.name}
-                        </b>
-                      </>
-                    ) : (
-                      "Sequence Track Options"
-                    )}
-                  </div>
-                  <button
-                    type="button"
-                    className="nle-cm-item"
-                    onClick={() => {
-                      addTrack("subtitle", trackMenu.trackId, "above");
-                      setTrackMenu(null);
-                    }}
-                  >
-                    + Add Video Track (Above)
-                  </button>
-                  {SHOW_AI_DIRECTOR && (
-                    <>
-                      <button
-                        type="button"
-                        className="nle-cm-item"
-                        onClick={() => {
-                          addTrack("motion", trackMenu.trackId, "above");
-                          setTrackMenu(null);
-                        }}
-                      >
-                        ✨ Add Motion FX Track
-                      </button>
-                      <button
-                        type="button"
-                        className="nle-cm-item"
-                        onClick={() => {
-                          addTrack("broll", trackMenu.trackId, "above");
-                          setTrackMenu(null);
-                        }}
-                      >
-                        🎬 Add B-Roll Track
-                      </button>
-                    </>
-                  )}
-                  <div className="nle-cm-divider" />
-                  <button
-                    type="button"
-                    className="nle-cm-item"
-                    onClick={() => {
-                      addTrack("voice", trackMenu.trackId, "below");
-                      setTrackMenu(null);
-                    }}
-                  >
-                    🎙️ Add Voice Audio Track
-                  </button>
-                  {SHOW_AI_DIRECTOR && (
-                    <button
-                      type="button"
-                      className="nle-cm-item"
-                      onClick={() => {
-                        addTrack("sfx", trackMenu.trackId, "below");
-                        setTrackMenu(null);
-                      }}
-                    >
-                      🔊 Add Sound FX Track
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="nle-cm-item"
-                    onClick={() => {
-                      addTrack("sfx", trackMenu.trackId, "below");
-                      setTrackMenu(null);
-                    }}
-                  >
-                    🔊 Add Sound FX Track
-                  </button>
-                  <div className="nle-cm-divider" />
-                  {trackMenu.trackId && (
-                    <>
-                      <button
-                        type="button"
-                        className="nle-cm-item"
-                        onClick={() => {
-                          setRenamingTrackId(trackMenu.trackId);
-                          setTrackMenu(null);
-                        }}
-                      >
-                        ✏️ Rename Track
-                      </button>
-                      <button
-                        type="button"
-                        className="nle-cm-item"
-                        onClick={() => {
-                          resizeTracks((t) => t.id === trackMenu.trackId, 16);
-                          setTrackMenu(null);
-                        }}
-                      >
-                        ↕ Make Track Taller (+16px)
-                      </button>
-                      <button
-                        type="button"
-                        className="nle-cm-item"
-                        onClick={() => {
-                          resizeTracks((t) => t.id === trackMenu.trackId, -16);
-                          setTrackMenu(null);
-                        }}
-                      >
-                        ↕ Make Track Smaller (-16px)
-                      </button>
-                      <button
-                        type="button"
-                        className="nle-cm-item"
-                        onClick={() => {
-                          const t = trackById(trackMenu.trackId);
-                          if (t) updateTrack(t.id, { height: TRACK_KIND_META[t.kind].defaultH });
-                          setTrackMenu(null);
-                        }}
-                      >
-                        ↺ Reset Track Height
-                      </button>
-                      <button
-                        type="button"
-                        className="nle-cm-item danger"
-                        onClick={() => {
-                          deleteTrack(trackMenu.trackId!);
-                          setTrackMenu(null);
-                        }}
-                      >
-                        🗑️ Delete Track
-                      </button>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    className="nle-cm-item"
-                    onClick={() => {
-                      deleteEmptyTracks();
-                      setTrackMenu(null);
-                    }}
-                  >
-                    🧹 Delete All Empty Tracks
-                  </button>
-                </div>
-              </>
-            )}
-
-            <div className="timeline-footer">
-              <span>
-                <span className="track-dot" />
-                Premiere Pro Multi-Track Sequence · {videoTracks.length} Video Tracks (V
-                {videoTracks.length}..V1) · {audioTracks.length} Audio Tracks (A1..A
-                {audioTracks.length})
-              </span>
-              <span>
-                Active:{" "}
-                <b>
-                  {trackById(selectedTrackLayer)
-                    ? `${trackTag(trackById(selectedTrackLayer)!)} · ${trackById(selectedTrackLayer)!.name}`
-                    : selectedTrackLayer}
-                </b>{" "}
-                · Alt+Scroll to resize height
-                <Icon name="check" size={12} />
-              </span>
-            </div>
-          </section>
-        </section>
-
+              </div>
+            </>
+          }
+          timelineSlot={
+            <TimelinePanel
+              defaultHeight={280}
+              rulerSlot={
+                <TimeRuler
+                  onScrubFrame={handleTimelineSeekFrame}
+                />
+              }
+              zoomNavigatorSlot={<ZoomNavigator />}
+              snappingOverlaySlot={<SnappingOverlay />}
+              timecodeSlot={
+                <TimecodeDisplay
+                  onJumpToFrame={handleTimelineSeekFrame}
+                />
+              }
+              renderClipBody={renderClipBody}
+              onDragStartClip={handleDragStartClip}
+              onSeekFrame={handleTimelineSeekFrame}
+              onOpenSubtitleStyle={handleOpenSubtitleStyle}
+              onRequestAiMatte={(clipId, opts) =>
+                void requestAiMatteForClip(clipId, opts)
+              }
+              onCancelAiMatte={(clipId) => void cancelAiMatteForClip(clipId)}
+            />
+          }
+          inspectorSlot={
         <aside className="inspector-panel">
           <div
             className="panel-resizer-v left-edge"
@@ -5615,13 +7617,13 @@ export default function App() {
             </button>
           </div>
           <div className="inspector-content">
-            <section className="inspector-section ai-director-section" style={{ ...secStyle("s4"), display: SHOW_AI_DIRECTOR ? undefined : "none" }}>
+            <section className="inspector-section ai-director-section" style={secStyle("s4")}>
               <div className="inspector-title">
                 <span className="section-icon purple">
                   <Icon name="spark" size={16} />
                 </span>
-                <h3>AI Director & Studio FX</h3>
-                <span className="ai-phase-tag">PHASE 2 + 3</span>
+                <h3>Studio Compositor & FX</h3>
+                <span className="ai-phase-tag">UNIFIED</span>
               </div>
 
               <div className="ai-engines-status">
@@ -5638,24 +7640,263 @@ export default function App() {
                   <i /> Gemini AI
                 </span>
                 <span
-                  className={`engine-pill ${aiEngineInfo.unsplash ? "active" : ""}`}
-                  title="Unsplash 9:16 Ken Burns Stock"
+                  className="engine-pill active"
+                  title="10Hz CPU Face-Tracked Camera Rig & Chroma Key"
                 >
-                  <i /> Unsplash
+                  <i /> 10Hz Rig
                 </span>
                 <span
-                  className={`engine-pill ${aiEngineInfo.pixabay ? "active" : ""}`}
-                  title="Pixabay HD Video Stock"
+                  className="engine-pill active"
+                  title="48kHz RMS Peak-Aligned SFX & -14 LUFS Master"
                 >
-                  <i /> Pixabay
+                  <i /> -14 LUFS
                 </span>
               </div>
 
               <div className="ai-toggles-list">
                 <label className="ai-toggle-row">
                   <span>
-                    <strong>⚡ Kinetic Word FX</strong>
-                    <small>8-frame Pop, Red Shake & Bounce</small>
+                    <strong>🎥 Speaker Video Compositor</strong>
+                    <small>Composite uploaded video behind captions</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={aiSettings.enableSpeakerVideo ?? true}
+                    onChange={(e) => updateAISetting("enableSpeakerVideo", e.target.checked)}
+                  />
+                </label>
+
+                <label className="ai-toggle-row">
+                  <span>
+                    <strong>🎯 10Hz Face-Tracked Auto-Zoom</strong>
+                    <small>Dynamic 1.0x→1.14x punch-in & counter-pan</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={aiSettings.enableAutoZoom ?? true}
+                    onChange={(e) => updateAISetting("enableAutoZoom", e.target.checked)}
+                  />
+                </label>
+
+                <label className="ai-toggle-row">
+                  <span>
+                    <strong>🟩 6-Stage Chroma Key &amp; Studio Room Composite</strong>
+                    <small>Live preview on canvas + 6-stage FFmpeg despill &amp; bokeh</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={aiSettings.enableChromaKey ?? false}
+                    onChange={(e) => {
+                      updateAISetting("enableChromaKey", e.target.checked);
+                      setBypassComposite(false);
+                    }}
+                  />
+                </label>
+
+                <BackgroundStudioPanel
+                  apiBase={API_BASE}
+                  aiSettings={aiSettings}
+                  backgrounds={backgrounds}
+                  onRefreshBackgrounds={(items) => setBackgrounds(items)}
+                  onUpdateSetting={updateAISetting}
+                  onBatchUpdateSettings={batchUpdateAISettings}
+                  chromaKeyColor={chromaKeyColor}
+                  onChangeChromaKeyColor={setChromaKeyColor}
+                  chromaSimilarity={chromaSimilarity}
+                  onChangeChromaSimilarity={setChromaSimilarity}
+                  removingGreenScreen={removingGreenScreen}
+                  extractingAlphaOnly={extractingAlphaOnly}
+                  isVideoSource={isVideoSource}
+                  videoFile={audioFile}
+                  onImportVideoClick={() => audioInput.current?.click()}
+                  onExtractGreenScreenOnly={() => void extractGreenScreenOnlyNow()}
+                  onRemoveGreenScreenNow={() => void removeGreenScreenNow()}
+                  onRequestAiMatte={(clipId, opts) =>
+                    void requestAiMatteForClip(clipId, opts)
+                  }
+                  onCancelAiMatte={(clipId) => void cancelAiMatteForClip(clipId)}
+                  onStartFullExport={() => setModal("export")}
+                  keyedDownloadUrl={keyedDownloadUrl || null}
+                  transparentDownloadUrl={transparentDownloadUrl || null}
+                  notify={notify}
+                />
+
+                {/* Timeline Clip Properties Inspector (Selected Background V2 / Overlay V3 / Music A2 Clip) */}
+                {(selectedBgClipId || selectedOverlayClipId || selectedMusicClipId) && (
+                  <div className="gs-card" style={{ marginTop: "6px" }}>
+                    <div className="gs-card-header">
+                      <span className="gs-card-title">7. Timeline Clip Properties</span>
+                      <span className="gs-badge">SELECTED CLIP</span>
+                    </div>
+                    {selectedBgClipId &&
+                      (() => {
+                        const clip = bgClips.find((c) => c.id === selectedBgClipId);
+                        if (!clip) return null;
+                        return (
+                          <div className="gs-slider-grid">
+                            <div className="gs-slider-item">
+                              <div className="gs-slider-top">
+                                <span>BG Clip Start / End</span>
+                                <strong>
+                                  {stamp(clip.start)} → {stamp(clip.end)}
+                                </strong>
+                              </div>
+                            </div>
+                            <div className="gs-slider-item">
+                              <div className="gs-slider-top">
+                                <span>Clip Blur</span>
+                                <strong>{clip.blur ?? 8}px</strong>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={40}
+                                value={clip.blur ?? 8}
+                                onChange={(e) => {
+                                  const val = Number(e.target.value);
+                                  setBgClips((prev) =>
+                                    prev.map((x) =>
+                                      x.id === clip.id ? { ...x, blur: val } : x,
+                                    ),
+                                  );
+                                  updateAISetting("bgBlur", val);
+                                }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    {selectedOverlayClipId &&
+                      (() => {
+                        const ov = overlayClips.find((c) => c.id === selectedOverlayClipId);
+                        if (!ov) return null;
+                        return (
+                          <div className="gs-slider-grid">
+                            <div className="gs-slider-item">
+                              <div className="gs-slider-top">
+                                <span>Overlay Scale</span>
+                                <strong>{Math.round(ov.scale * 100)}%</strong>
+                              </div>
+                              <input
+                                type="range"
+                                min={10}
+                                max={150}
+                                value={Math.round(ov.scale * 100)}
+                                onChange={(e) => {
+                                  const s = Number(e.target.value) / 100;
+                                  setOverlayClips((prev) =>
+                                    prev.map((x) => (x.id === ov.id ? { ...x, scale: s } : x)),
+                                  );
+                                }}
+                              />
+                            </div>
+                            <div className="gs-slider-item">
+                              <div className="gs-slider-top">
+                                <span>Overlay Opacity</span>
+                                <strong>{Math.round(ov.opacity * 100)}%</strong>
+                              </div>
+                              <input
+                                type="range"
+                                min={10}
+                                max={100}
+                                value={Math.round(ov.opacity * 100)}
+                                onChange={(e) => {
+                                  const op = Number(e.target.value) / 100;
+                                  setOverlayClips((prev) =>
+                                    prev.map((x) => (x.id === ov.id ? { ...x, opacity: op } : x)),
+                                  );
+                                }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    {selectedMusicClipId &&
+                      (() => {
+                        const mus = musicClips.find((c) => c.id === selectedMusicClipId);
+                        if (!mus) return null;
+                        return (
+                          <div className="gs-slider-grid">
+                            <div className="gs-slider-item">
+                              <div className="gs-slider-top">
+                                <span>Music Volume</span>
+                                <strong>{Math.round(mus.volume * 100)}%</strong>
+                              </div>
+                              <input
+                                type="range"
+                                min={0}
+                                max={100}
+                                value={Math.round(mus.volume * 100)}
+                                onChange={(e) => {
+                                  const v = Number(e.target.value) / 100;
+                                  setMusicClips((prev) =>
+                                    prev.map((x) => (x.id === mus.id ? { ...x, volume: v } : x)),
+                                  );
+                                }}
+                              />
+                            </div>
+                            <div className="gs-slider-item">
+                              <div className="gs-slider-top">
+                                <span>Audio Fade-In / Fade-Out</span>
+                                <strong>
+                                  {mus.fade_in}s / {mus.fade_out}s
+                                </strong>
+                              </div>
+                              <div className="gs-two-col">
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={5}
+                                  step={0.2}
+                                  value={mus.fade_in}
+                                  onChange={(e) => {
+                                    const fi = Number(e.target.value);
+                                    setMusicClips((prev) =>
+                                      prev.map((x) =>
+                                        x.id === mus.id ? { ...x, fade_in: fi } : x,
+                                      ),
+                                    );
+                                  }}
+                                />
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={5}
+                                  step={0.2}
+                                  value={mus.fade_out}
+                                  onChange={(e) => {
+                                    const fo = Number(e.target.value);
+                                    setMusicClips((prev) =>
+                                      prev.map((x) =>
+                                        x.id === mus.id ? { ...x, fade_out: fo } : x,
+                                      ),
+                                    );
+                                  }}
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                  </div>
+                )}
+
+                <label className="ai-toggle-row">
+                  <span>
+                    <strong>✂️ Auto-Cut Silences on Final Render</strong>
+                    <small>Also strip dead air (-35dB) during Export</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    checked={aiSettings.enableSmartCut ?? false}
+                    onChange={(e) => updateAISetting("enableSmartCut", e.target.checked)}
+                  />
+                </label>
+
+                <label className="ai-toggle-row">
+                  <span>
+                    <strong>⚡ Analytical Kinetic Word FX</strong>
+                    <small>60fps ease_out_back Pop, Shake &amp; Bounce</small>
                   </span>
                   <input
                     type="checkbox"
@@ -5666,20 +7907,8 @@ export default function App() {
 
                 <label className="ai-toggle-row">
                   <span>
-                    <strong>🔥 Floating 3D Emojis</strong>
-                    <small>Dynamic emoji badge above active word</small>
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={aiSettings.enableEmojis}
-                    onChange={(e) => updateAISetting("enableEmojis", e.target.checked)}
-                  />
-                </label>
-
-                <label className="ai-toggle-row">
-                  <span>
-                    <strong>📊 Motion Graphic Cards (Optional)</strong>
-                    <small>Select per caption · Drag & resize on canvas</small>
+                    <strong>📊 Studio Callout Cards (SVG + RTL)</strong>
+                    <small>Frosted Glass &amp; Brutalist cards on Track V3</small>
                   </span>
                   <input
                     type="checkbox"
@@ -5703,7 +7932,7 @@ export default function App() {
                     <div className="inspector-motion-studio">
                       <div className="ims-header">
                         <span>
-                          ✨ Motion FX for Cue #{targetIdx + 1}:{" "}
+                          ✨ Studio Card for Cue #{targetIdx + 1}:{" "}
                           <b dir="auto">{targetCue.text.slice(0, 22)}</b>
                         </span>
                         {vp?.motion_graphic && vp.motion_graphic !== "none" && (
@@ -5737,7 +7966,7 @@ export default function App() {
                                   motion_end: vp?.motion_end ?? targetCue.end,
                                 });
                                 seek(targetCue.start + 0.05);
-                                notify(`Added ${sug.label} to V3 Motion Track`);
+                                notify(`Added ${sug.label} Studio Card to Track V3`);
                               }}
                             >
                               <div className="ms-card-top">
@@ -5758,8 +7987,8 @@ export default function App() {
 
                 <label className="ai-toggle-row">
                   <span>
-                    <strong>🔊 Auto-SFX Audio Mixer</strong>
-                    <small>Whoosh, Pop, Cash, Error & Click on Track A2</small>
+                    <strong>🔊 48kHz Peak-Aligned SFX Mixer</strong>
+                    <small>RMS transient-locked SFX on Track A2</small>
                   </span>
                   <input
                     type="checkbox"
@@ -5770,38 +7999,15 @@ export default function App() {
 
                 <label className="ai-toggle-row">
                   <span>
-                    <strong>🎬 Multi-Stock B-Roll BG</strong>
-                    <small>Composite 9:16 stock behind captions (Track V1)</small>
+                    <strong>🎚️ Broadcast Mastering (-14 LUFS)</strong>
+                    <small>70Hz highpass + 3:1 compressor + EBU R128</small>
                   </span>
                   <input
                     type="checkbox"
-                    checked={aiSettings.enableBroll}
-                    onChange={(e) => updateAISetting("enableBroll", e.target.checked)}
+                    checked={aiSettings.enableAudioMastering ?? true}
+                    onChange={(e) => updateAISetting("enableAudioMastering", e.target.checked)}
                   />
                 </label>
-              </div>
-
-              <div className="broll-actions-box">
-                <button
-                  type="button"
-                  className="broll-fetch-btn"
-                  disabled={fetchingBroll}
-                  onClick={() => void fetchBrollPack()}
-                >
-                  <Icon name="download" size={14} />
-                  {fetchingBroll
-                    ? "Fetching 9:16 B-Roll..."
-                    : "🎬 Fetch Multi-Stock B-Roll Pack"}
-                </button>
-                {brollZipUrl && (
-                  <a
-                    href={brollZipUrl}
-                    download="broll_pack.zip"
-                    className="broll-zip-link"
-                  >
-                    📦 Download B-Roll Pack (.zip)
-                  </a>
-                )}
               </div>
             </section>
             {SHOW_AI_DIRECTOR && secHandle("s4")}
@@ -5974,45 +8180,6 @@ export default function App() {
                 max={15}
                 onChange={(v) => update("width", v)}
               />
-            </section>
-            {secHandle("s6")}
-            <section className="inspector-section chroma-section" style={secStyle("s7")}>
-              <div className="inspector-title">
-                <span className="section-icon green">
-                  <Icon name="screen" size={16} />
-                </span>
-                <h3>Chroma key background</h3>
-                <Icon name="chevron" size={15} />
-              </div>
-              <ColorControl
-                label="Background color"
-                value={style.bg === "transparent" ? "#00FF00" : style.bg}
-                onChange={(v) => update("bg", v)}
-              />
-              <div className="background-options">
-                {[
-                  { color: "#00FF00", name: "Green" },
-                  { color: "#0000FF", name: "Blue" },
-                  { color: "transparent", name: "Alpha" },
-                ].map(({ color, name }) => (
-                  <button
-                    key={color}
-                    className={style.bg === color ? "selected-bg" : ""}
-                    onClick={() => update("bg", color)}
-                  >
-                    <span
-                      className={color === "transparent" ? "checkerboard" : ""}
-                      style={{ backgroundColor: color }}
-                    />
-                    {name}
-                    {style.bg === color && (
-                      <span className="bg-check">
-                        <Icon name="check" size={10} />
-                      </span>
-                    )}
-                  </button>
-                ))}
-              </div>
               <Slider
                 label="Vertical position"
                 value={style.y}
@@ -6021,16 +8188,8 @@ export default function App() {
                 unit="%"
                 onChange={(v) => update("y", v)}
               />
-              <div className="inspector-tip">
-                <Icon name="spark" size={15} />
-                <p>
-                  Built for your next viral video.
-                  <br />
-                  <span>Export, key out, and make it yours.</span>
-                </p>
-              </div>
             </section>
-            {secHandle("s7")}
+            {secHandle("s6")}
           </div>
           <div className="render-footer">
             {rendering && (
@@ -6087,16 +8246,21 @@ export default function App() {
                 ? "Cancel render"
                 : style.bg === "transparent"
                   ? "Render Transparent Video (.mov)"
-                  : "Render Green Screen Video (.mp4)"}
+                  : isVideoSource && (aiSettings.enableSpeakerVideo ?? true)
+                    ? "Render Unified Studio Video (.mp4)"
+                    : "Render Green Screen Video (.mp4)"}
             </button>
             <p>
               {style.bg === "transparent"
-                ? "1080 × 1920 · 60 FPS · Transparent Alpha (.mov)"
-                : "1080 × 1920 · 60 FPS · Chroma Key (.mp4)"}
+                ? `${activeSeqWidth} × ${activeSeqHeight} · ${activeSeqFps} FPS · Transparent Alpha (.mov)`
+                : isVideoSource && (aiSettings.enableSpeakerVideo ?? true)
+                  ? `${activeSeqWidth} × ${activeSeqHeight} · Auto-Zoom + Cards + Captions (.mp4)`
+                  : `${activeSeqWidth} × ${activeSeqHeight} · ${activeSeqFps} FPS · Chroma Key (.mp4)`}
             </p>
           </div>
         </aside>
-      </main>
+          }
+          statusBarSlot={
       <footer className="statusbar">
         <span>
           <span className="status-indicator" />
@@ -6109,6 +8273,9 @@ export default function App() {
           Keyboard shortcuts<kbd>?</kbd>
         </button>
       </footer>
+          }
+          modalsSlot={
+            <>
       {audioUrl && (
         <audio
           ref={audioRef}
@@ -6313,6 +8480,7 @@ export default function App() {
                     { color: "#00FF00", name: "Green (.mp4)" },
                     { color: "#0000FF", name: "Blue (.mp4)" },
                     { color: "transparent", name: "Transparent (.mov)" },
+                    { color: "studio", name: "Studio Scene (.mp4)" },
                   ].map(({ color, name }) => (
                     <button
                       key={color}
@@ -6321,7 +8489,13 @@ export default function App() {
                     >
                       <span
                         className={color === "transparent" ? "checkerboard" : ""}
-                        style={{ backgroundColor: color }}
+                        style={{
+                          backgroundColor: color === "studio" ? "#1e293b" : color,
+                          backgroundImage:
+                            color === "studio"
+                              ? "linear-gradient(135deg, #0f766e 0%, #1e293b 100%)"
+                              : undefined,
+                        }}
                       />
                       {name}
                       {style.bg === color && (
@@ -6340,7 +8514,7 @@ export default function App() {
                     </strong>
                   </span>
                   <span>
-                    Resolution<strong>1080 × 1920 · 60fps</strong>
+                    Resolution<strong>{activeSeqWidth} × {activeSeqHeight} · {activeSeqFps}fps</strong>
                   </span>
                   <span>
                     Duration<strong>{stamp(duration)}</strong>
@@ -6348,8 +8522,10 @@ export default function App() {
                 </div>
                 <p className="export-note">
                   {style.bg === "transparent"
-                    ? "Exports a lossless RGBA QuickTime (.mov) with transparent background and soft alpha drop shadows — drop directly onto Track V2 in Premiere Pro without Ultra Key."
-                    : "Exports a broadcast BT.709 H.264 (.mp4) with a solid chroma-key background."}
+                    ? "Exports a lossless RGBA QuickTime (.mov) matching your preview with smooth anti-aliased highlights and overlays — drop directly onto Track V2 in Premiere Pro without Ultra Key."
+                    : style.bg === "studio"
+                      ? "Exports a broadcast BT.709 H.264 (.mp4) with your active Studio background, speaker compositing, overlays, and captions."
+                      : "Exports a broadcast BT.709 H.264 (.mp4) with a solid chroma-key background (library background excluded)."}
                 </p>
                 <button
                   className="export-button modal-export"
@@ -6358,14 +8534,18 @@ export default function App() {
                   <Icon name="download" size={17} />
                   {style.bg === "transparent"
                     ? "Render & download Transparent (.mov)"
-                    : "Render & download Chroma Key (.mp4)"}
+                    : style.bg === "studio"
+                      ? "Render & download Studio Scene (.mp4)"
+                      : "Render & download Chroma Key (.mp4)"}
                 </button>
               </>
             )}
           </div>
         </div>
       )}
-        </>
+            </>
+          }
+        />
       )}
     </div>
   );
